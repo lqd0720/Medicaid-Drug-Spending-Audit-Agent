@@ -61,9 +61,12 @@ checks as (
         printf('Spend moved %+.0f%% from last quarter; other states moved %+.0f%%',
                100 * spend_change_pct, 100 * peer_spend_change_pct)
     from m
-    -- A large percentage, or a move big enough to shift the state's total whatever the percentage
+    -- A large percentage, a move big enough to shift the state's total whatever the percentage,
+    -- or a smaller one that other states don't share
     where (abs(spend_change_pct) > {{ var('spend_change') }}
-           or abs(spend_change) >= {{ var('state_spend_share') }} * state_spend_last_quarter)
+           or abs(spend_change) >= {{ var('state_spend_share') }} * state_spend_last_quarter
+           or (not few_peers and abs(spend_change_pct) > {{ var('spend_change_vs_peers') }}
+               and abs(spend_change_pct - peer_spend_change_pct) > {{ var('spend_change_vs_peers') }}))
         and abs(spend_change) >= {{ var('min_dollars') }} and spend_last_quarter > 0
 
     union all

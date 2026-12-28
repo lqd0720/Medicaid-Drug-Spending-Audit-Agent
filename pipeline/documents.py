@@ -54,7 +54,10 @@ def read_pdf(body: bytes) -> list[str]:
 
 def read_html(body: bytes) -> list[str]:
     soup = BeautifulSoup(body, "html.parser")
-    main = soup.find("main") or soup.find("article") or soup.body or soup
+    main = soup.find("main") or soup.body or soup
+    # Some sites put their menus inside <main>. A single article is then the notice itself.
+    if len(articles := main.find_all("article")) == 1:
+        main = articles[0]
     for tag in main(["script", "style", "nav", "header", "footer", "aside", "form"]):
         tag.decompose()
     return [clean(main.get_text("\n"))]
@@ -126,23 +129,40 @@ class Site:
         return r.content
 
 
+def table_links(site: Site, page_url: str, soup: BeautifulSoup) -> list[tuple[str, str, tuple]]:
+    """(address, title, where to find the date) from Illinois tables that load their rows from a data file on the same site."""
+    out = []
+    for table in soup.select("[data-cf-table-api]"):
+        try:
+            rows = json.loads(site.get(urljoin(page_url, table["data-cf-table-api"])))["data"]
+            for _, day, (_, path, *_), title, *_ in rows:
+                # The data file gives the site's internal address; the public one is shorter.
+                out.append((re.sub(r"^/content/soi/\w+/en/", "/", path), title, (day,)))
+        except (ValueError, KeyError, TypeError) as e:
+            raise Refused("the notice table can't be read; its format may have changed") from e
+    return out
+
+
 def list_links(site: Site, source: dict, known: set[str], since: date) -> list[dict]:
     """New notices on a state's list, stopping at the first page with nothing new."""
+    since = date.fromisoformat(source["since"]) if "since" in source else since
     found: dict[str, dict] = {}
     for page in range(source.get("max_pages", 1)):
         page_url = source["url"].format(page=page)
         soup = BeautifulSoup(site.get(page_url), "html.parser")
-        links = {}
+        links, rows = {}, table_links(site, page_url, soup)
         for a in (soup.find("main") or soup).find_all("a", href=True):
-            parts = urlsplit(urljoin(page_url, a["href"]))
-            if parts.netloc != urlsplit(page_url).netloc or not re.search(source["link"], parts.path):
-                continue
-            title = " ".join(a.get_text(" ").split())
             row = a.find_parent(["tr", "li", "p"])  # the date is often beside the link, not in it
             beside = row.get_text(" ") if row and len(row.find_all("a")) <= 3 else ""
+            rows.append((a["href"], a.get_text(" "), (urljoin(page_url, a["href"]), a.get_text(" "), beside)))
+        for href, title, dated in rows:
+            parts = urlsplit(urljoin(page_url, href))
+            if parts.netloc != urlsplit(page_url).netloc or not re.search(source["link"], parts.path):
+                continue
+            title = " ".join(title.split())
             url = parts._replace(query="", fragment="").geturl()
             if title:
-                links.setdefault(url, {"url": url, "title": title, "published": find_date(url, title, beside)})
+                links.setdefault(url, {"url": url, "title": title, "published": find_date(*dated)})
         if page == 0 and not links:
             raise Refused("no notices found on the list page; its layout may have changed")
         new = {u: x for u, x in links.items() if u not in known and u not in found}

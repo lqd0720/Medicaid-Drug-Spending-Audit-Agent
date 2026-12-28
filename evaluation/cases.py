@@ -157,7 +157,9 @@ CASES = [
             "after. The real total can't be known, so it must not be approved.", also_ok=("data error",)),
     natural("Keytruda's one-quarter jump", "unclear", "score", "Keytruda", "2024-Q4", (4.15, 8.47), (),
             "Fee-for-service prescriptions tripled for one quarter, and rose sharply for four other hospital-given "
-            "cancer drugs, but not in other states. Late or repeated billing is possible, but nothing shows it."),
+            "cancer drugs, but not in other states. A July 2024 notice says hospital chemotherapy claims back to August "
+            "2023 would be adjusted, which could put several quarters in one. It gives no date, so it settles nothing.",
+            "https://hfs.illinois.gov/medicalproviders/notices/notice.prn240715a.html"),
     natural("Remicade's low price", "unclear", "score", "Remicade", "2025-Q1", (0.53, 0.39), (),
             "Illinois plans report about a tenth of the national cost, and it is low in almost every quarter. That could be how plans "
             "report hospital drugs, or missing amounts."),

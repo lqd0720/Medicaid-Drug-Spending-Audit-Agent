@@ -1,4 +1,5 @@
 """The document library, tested against a small local website. Nothing here uses the internet."""
+import json
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -124,6 +125,41 @@ def test_date_beside_the_link(con, tmp_path, site):
     go(con, tmp_path, root)
     assert con.execute("select published from docs.documents where url like '%/a'").fetchone() == (date(2025, 9, 14),)
     assert con.execute("select count(*) from docs.links where url like '%/b'").fetchone() == (0,)
+
+
+def test_a_table_loaded_from_a_data_file(con, tmp_path, site):
+    """Illinois's provider notices: the rows are in a separate file and the menus are inside <main>."""
+    root, pages, hits = site
+    def row(name, day, title):
+        return [day[-4:], day, [name, f"/content/soi/hfs/en/n/notice.{name}.html", "false"], title, "Pharmacies"]
+    def notice(text, menu=""):
+        return 200, f"<main><div>Pharmacy menu {menu}</div><article><p>{text} {FILLER}</p></article><div>Back to top</div></main>"
+    pages["/notices"] = 200, '<main><div data-cf-table-api="/content/rows.json"></div></main>'
+    pages["/content/rows.json"] = 200, json.dumps({"data": [
+        row("a", "February 22, 2024", "Billing outage to end March 1, 2024"), row("b", "March 05, 2024", "Parking"),
+        row("c", "December 1, 2023", "Old pharmacy notice")]})
+    pages["/n/notice.a.html"] = notice("Pharmacies can't bill for Wegovy.")
+    pages["/n/notice.b.html"] = notice("The garage is closed.")
+    sources = {"since": "2025-01-01", "notices": [
+        {"state": "NC", "url": root + "/notices", "link": r"/notice\.\w+\.html$", "since": "2024-01-01"}]}
+    go = lambda: documents.collect(con, tmp_path, sources, suffix="127.0.0.1", delay=0)
+
+    assert go() == {"saved": 1, "total": 1}
+    assert con.execute("select title, published from docs.documents").fetchall() == [
+        ("Billing outage to end March 1, 2024", date(2024, 2, 22))]
+    text, = con.execute("select text from docs.pages").fetchone()
+    assert "Wegovy" in text and "menu" not in text and "Back to top" not in text
+    assert con.execute("select status from docs.links where url like '%.b.html'").fetchone() == ("not relevant",)
+    assert not any("notice.c" in h for h in hits)
+    # The weekly check sees the same notice, whatever the menus say.
+    pages["/n/notice.a.html"] = notice("Pharmacies can't bill for Wegovy.", menu="new")
+    con.execute(LONG_AGO)
+    assert go() == {"saved": 0, "total": 1}
+    # A new format is reported, not guessed at.
+    pages["/content/rows.json"] = 200, '{"data": [["2024", "March 05, 2024"]]}'
+    go()
+    status, detail = con.execute("select status, detail from docs.watched_pages").fetchone()
+    assert status == "failed" and "format may have changed" in detail
 
 
 def test_unofficial_site_is_rejected(con, tmp_path):

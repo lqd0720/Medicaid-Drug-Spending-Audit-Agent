@@ -182,6 +182,22 @@ def test_a_big_move_is_held_even_when_the_percentage_is_small(cms):
         assert causes(con, "KS", "2026-Q1") == {("Bigpill", "spend_change"): "real change"}
 
 
+def test_a_smaller_move_is_held_when_other_states_do_not_share_it(cms):
+    """Down 40%: under the 50% limit and too small to move the state's total, but only this state shows it."""
+    for row in cms.rows["sdud_2026"]:
+        if (row[1], row[2]) == ("IL", ZEPBOUND):
+            scale(row, volume=0.6)
+        elif (row[1], row[2]) == ("KS", WEGOVY):
+            scale(row, volume=0.75)
+        elif row[2] == OZEMPIC:  # the same fall everywhere, as after a season
+            scale(row, volume=0.6)
+    cms.publish()
+    run(cms.dir, download=False)
+    with duckdb.connect(str(cms.dir / "audit.duckdb"), read_only=True) as con:
+        assert con.execute("select state, drug, quarter, check_name from flags").fetchall() == [
+            ("IL", "Zepbound", "2026-Q1", "spend_change")]
+
+
 def test_a_price_change_everywhere_is_not_odd(cms):
     """A maker cutting its price nationwide is news, not an error in one state's data."""
     for row in cms.rows["sdud_2026"]:

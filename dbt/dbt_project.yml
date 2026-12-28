@@ -17,6 +17,7 @@ vars:
   min_peers: 10              # rely on the typical state only if this many states report the drug
   spend_change: 0.5          # spend moved more than 50% from last quarter...
   state_spend_share: 0.005   # ...or by 0.5% of everything the state spends on drugs
+  spend_change_vs_peers: 0.3 # ...or by more than 30%, and 30 points more or less than in the typical state
   price_change: 0.15         # same-product price moved more than 15%, and 15 points more than elsewhere
   price_vs_nadac: 0.25       # price is over 25% from the national average cost and from the typical state
   cost_per_rx_times: 3       # a prescription costs 3 times more, or less, than in the typical state

@@ -2,7 +2,8 @@
   "since": "2025-01-01",
   "notices": [
     {"state": "IL", "url": "https://hfs.illinois.gov/info/legal/publicnotices.html", "link": "(?i)/publicnotices/.*\\.pdf$"},
-    {"state": "IL", "url": "https://hfs.illinois.gov/info/legal/publicnotices/2025publicnotices.html", "link": "(?i)\\.pdf$"}
+    {"state": "IL", "url": "https://hfs.illinois.gov/info/legal/publicnotices/2025publicnotices.html", "link": "(?i)\\.pdf$"},
+    {"state": "IL", "url": "https://hfs.illinois.gov/medicalproviders/notices.html", "link": "/notices/notice\\.prn[^/]*\\.html$", "since": "2024-01-01"}
   ],
   "drug_lists": [
     {"state": "IL", "url": "https://hfs.illinois.gov/medicalproviders/pharmacy/preferred.html", "link": "(?i)pdl[^/]*\\.xlsx$"},

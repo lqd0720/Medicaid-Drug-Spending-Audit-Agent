@@ -52,7 +52,7 @@ flowchart TD
 **Held numbers must not distort approved ones:**
 - A total is approved only if enough of the spend behind it is approved.
 - A change counts as approved only if the number is approved in both quarters.
-- Held movement is always shown beside approved movement. The checks hold the biggest movers on purpose, so approved numbers alone can point the wrong way: in Q1 2026 they are up $8.9 million in a year, while reported spending fell $14.1 million.
+- Held movement is always shown beside approved movement. The checks hold the biggest movers on purpose, so approved numbers alone can point the wrong way: in Q1 2026 they are up $7.5 million in a year, while reported spending fell $14.1 million.
 - The insight agent may say a total rose or fell only if the held changes, added together, are too small to turn it around, and the reported totals point the same way.
 - The insight agent is told what is held, but not the values.
 - When a person approves a held number, the insight agent runs again.
@@ -69,7 +69,7 @@ python3.11 -m venv .venv
 .venv/bin/python -m pipeline.run
 ```
 
-A run downloads only files that changed, keeps every version in `data/raw/`, and builds the results in `data/audit.duckdb`. The first run also reads Illinois's notices, one page per second, which takes over a minute. Later runs take about 10 seconds when nothing has changed. Add `--skip-download` to stay offline and use what is already saved. Run the tests with `.venv/bin/python -m pytest`.
+A run downloads only files that changed, keeps every version in `data/raw/`, and builds the results in `data/audit.duckdb`. The first run also reads about 440 of Illinois's notices, one page per second, which takes about ten minutes. Later runs take about 10 seconds when nothing has changed. Add `--skip-download` to stay offline and use what is already saved. Run the tests with `.venv/bin/python -m pytest`.
 
 | Table | What it holds |
 |---|---|
@@ -156,6 +156,7 @@ Checked on December 28, 2026:
 | [Medicaid drug products](https://data.medicaid.gov) (CMS) | Every quarter, 2014 to Q3 2026 | Full drug names, because spending files cut them to 10 characters |
 | [Medicaid and CHIP enrollment](https://data.medicaid.gov) (CMS) | Monthly, 2013 to August 2026; no Puerto Rico | Telling lower use from fewer people enrolled |
 | [Illinois public notices](https://hfs.illinois.gov/info/legal/publicnotices.html) | From January 2025 | Document library |
+| [Illinois provider notices](https://hfs.illinois.gov/medicalproviders/notices.html) | From January 2024 | Document library: pharmacy, approval and billing changes |
 | [Illinois Preferred Drug Lists](https://hfs.illinois.gov/medicalproviders/pharmacy/preferred.html) | 13 versions since March 2025, as spreadsheets | Each drug's type, whether Illinois prefers it, and when that changed |
 
 Each spending row is one state, drug code, quarter and payment type (fee-for-service or managed care). The data covers the 50 states, DC and Puerto Rico; state code `XX` is the national total, not a state.
@@ -178,7 +179,11 @@ This is the retrieval (RAG) part of the project. Code fills the library before t
 
 The pages are set in `pipeline/sources.json`.
 
-**What it holds now:** 6 notices, on topics such as pharmacist services and hospital payment for high-cost drugs. None names a flagged drug, so no notice explains a flag yet. The drug lists are kept as data, not as documents: they answer "is this drug preferred, and since when?" with a lookup.
+**What it holds now:** 86 notices since January 2024, such as Rybelsus tablets being replaced by Ozempic tablets, and the outage that switched off approval checks for state-paid prescriptions from February 2024 to April 2025. Thirteen held numbers have a notice that names the drug: 2 in Q1 2026 and 11 in Q2. A match is only a lead; the agent must still check that it fits.
+
+**What it misses:** a notice that affects every drug, like the outage, names none, so it isn't linked to any flag and can only be found by searching. A billing notice that never mentions medicines or pharmacies isn't kept.
+
+The drug lists are kept as data, not as documents: they answer "is this drug preferred, and since when?" with a lookup.
 
 Only `.gov` sites are used, one page per second, following each site's `robots.txt`. A site that refuses scripts is not worked around. Each run reports how many held Illinois numbers have a matching notice, and which pages failed.
 
@@ -237,7 +242,7 @@ Three layers, from the whole file down to single numbers. Limits are starting po
 | `cost_per_prescription` | A prescription costs over 3 times, or under a third of, what it does in the typical state |
 | `price_vs_nadac` | Price is more than 25% from the national average cost, and more than 25% from what the typical state pays against it |
 | `units_per_prescription` | Quantity is more than 40% from the typical state |
-| `spend_change` | Spending moved more than 50% from last quarter, or by at least 0.5% of everything the state spends on drugs |
+| `spend_change` | Spending moved more than 50% from last quarter, or by at least 0.5% of everything the state spends on drugs, or by more than 30% and at least 30 points more or less than in the typical state |
 | `spend_from_nothing` | Spending follows a quarter with none visible |
 | `price_change` | The price of the same products moved more than 15%, and by 15 points more or less than in the typical state |
 | `hidden_rows` | The share of hidden rows rose by more than 30 points while spending fell |
@@ -278,7 +283,7 @@ What needs fixing or attention, sorted by dollars affected. Each finding has a c
 
 It shows the latest quarter with at least 90% of Illinois's spend approved after the audit. The share approved is always visible, so a partial total isn't mistaken for the full one.
 
-**Where that stands, before any audit:** Q1 2026 is 89.2% approved, so clearing a few of its 79 held numbers would pass it. Q2 2026 is fully held, because prescriptions for all drugs fell 29%. That problem would lead the error report.
+**Where that stands, before any audit:** Q1 2026 is 88.6% approved, so clearing some of its 82 held numbers would pass it. Q2 2026 is fully held, because prescriptions for all drugs fell 29%. That problem would lead the error report.
 
 ### 3. Story and recommendations
 
@@ -346,7 +351,7 @@ The last comparison shows what the cascade adds over Haiku alone: fewer bad appr
 
 **Insight checks:** every figure is correct, the cited source supports the claim, the story adds something the charts don't show, and the recommendation follows from the evidence.
 
-**Known gap in the checks:** a drug can lose up to half its spending without a flag if the loss is under about $4 million. In a test, Entresto lost 47% ($3.9 million) unnoticed.
+**Known gap in the checks:** they can miss part of one drug's data going missing. Simulated on 1,484 unflagged Illinois numbers, a 40% loss is caught 81% of the time and a 30% loss 28%. A loss also passes if other states really fell that quarter: Entresto could lose 47% in Q1 2026 unnoticed, because it fell 51% in the typical state.
 
 ## Phases
 
