@@ -1,28 +1,15 @@
 {
   "since": "2025-01-01",
   "watch": [
-    {
-      "state": "NC",
-      "url": "https://medicaid.ncdhhs.gov/blog?page={page}",
-      "link": "^/blog/\\d{4}/\\d{2}/\\d{2}/",
-      "max_pages": 30
-    },
-    {
-      "state": "SC",
-      "url": "https://www.scdhhs.gov/communications?page={page}",
-      "link": "^/communications/[^/?#]+$",
-      "max_pages": 12
-    }
-  ],
-  "links": [
-    {"state": "CA", "url": "https://medi-calrx.dhcs.ca.gov/cms/medicalrx/static-assets/documents/provider/publications/2025.10_A_Important_Update_GLP-1s_Weight_Loss_Not_Covered_Benefit.pdf"},
-    {"state": "CA", "url": "https://medi-calrx.dhcs.ca.gov/cms/medicalrx/static-assets/documents/provider/2025/12_A_GLP-1_Coverage_Considerations.pdf"},
-    {"state": "CA", "url": "https://www.medi-calrx.dhcs.ca.gov/cms/medicalrx/static-assets/documents/provider/2026/02_A_Reminder_Changes_to_Medi-Cal_Rx.pdf"},
-    {"state": "PA", "url": "https://www.pa.gov/content/dam/copapwp-pagov/en/dhs/documents/docs/publications/documents/forms-and-pubs-omap/mab2025112403.pdf"},
-    {"state": "PA", "url": "https://www.pa.gov/content/dam/copapwp-pagov/en/dhs/documents/docs/publications/documents/forms-and-pubs-omap/mab2026030201.pdf"},
-    {"state": "PA", "url": "https://www.pa.gov/content/dam/copapwp-pagov/en/dhs/documents/about/dhs-information/documents/informationforadvocatesandstakeholders/maac/glp-1-receptor-agonists-maac-20260122.pdf", "published": "2026-01-22"},
-    {"state": "MI", "url": "https://www.michigan.gov/mdhhs/-/media/Project/Websites/mdhhs/Assistance-Programs/Medicaid-BPHASA/2025-L-Letters/Numbered-Letter-L-25-73-Pharmacy-Final.pdf"},
-    {"state": "NH", "url": "https://nhmmis.nh.gov/portals/wps/wcm/connect/94e54cab-e0c4-4645-b70a-b101315f0c14/Change+in+Medicaid+Coverage+for+GLP-1+Medications.pdf?MOD=AJPERES&CVID=pDByspn"},
-    {"state": "MA", "url": "https://www.mass.gov/doc/pharmacy-facts-269-january-14-2026-0/download"}
+    {"state": "NC", "url": "https://medicaid.ncdhhs.gov/blog?page={page}", "link": "^/blog/\\d{4}/\\d{2}/\\d{2}/", "max_pages": 30},
+    {"state": "SC", "url": "https://www.scdhhs.gov/communications?page={page}", "link": "^/communications/[^/]+$", "max_pages": 12},
+    {"state": "MS", "url": "https://medicaid.ms.gov/news/?page={page}", "link": "^/(index\\.php/)?news/[^/]+$", "max_pages": 30},
+    {"state": "NV", "url": "https://www.medicaid.nv.gov/providers/newsannounce/default.aspx", "link": "/web_announcement_"},
+    {"state": "OK", "url": "https://oklahoma.gov/ohca/policies-and-rules/public-notices.html", "link": "\\.pdf$"},
+    {"state": "MD", "url": "https://health.maryland.gov/mmcp/Pages/Public-Notices.aspx", "link": "\\.pdf$"},
+    {"state": "DE", "url": "https://dhss.delaware.gov/dmma/home/public-information-bulletins/", "link": "\\.pdf$"},
+    {"state": "GA", "url": "https://dch.georgia.gov/meetings-notices/public-notices", "link": "^/document/"},
+    {"state": "KY", "url": "https://www.chfs.ky.gov/agencies/dms/Pages/publicnotices.aspx", "link": "\\.pdf$"},
+    {"state": "IL", "url": "https://hfs.illinois.gov/info/legal/publicnotices.html", "link": "/publicnotices/"}
   ]
 }

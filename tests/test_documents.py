@@ -54,8 +54,8 @@ def con():
     return con
 
 
-def go(con, tmp_path, root, links=()):
-    sources = {"since": "2025-01-01", "links": list(links), "watch": [
+def go(con, tmp_path, root):
+    sources = {"since": "2025-01-01", "watch": [
         {"state": "NC", "url": root + "/list?page={page}", "link": r"^/blog/", "max_pages": 9}]}
     return documents.collect(con, tmp_path, sources, suffix="127.0.0.1", delay=0)
 
@@ -94,30 +94,40 @@ def test_only_changed_text_makes_a_new_version(con, tmp_path, site):
 
 def test_problems_are_recorded_and_the_rest_continues(con, tmp_path, site):
     root, pages, hits = site
-    pages["/robots.txt"] = 200, "User-agent: *\nDisallow: /private/"
-    pages["/fake.pdf"] = 200, "<html>blocked</html>"
-    pages["/broken.pdf"] = 200, b"%PDF-1.4 this is not a real pdf"
-    pages["/refused.pdf"] = 403, ""
-    links = [{"state": "NH", "url": root + p} for p in ("/fake.pdf", "/broken.pdf", "/refused.pdf", "/private/x.pdf")]
-    assert go(con, tmp_path, root, links)["total"] == 2
+    pages["/robots.txt"] = 200, "User-agent: *\nDisallow: /blog/private/"
+    bad = {"/blog/fake.pdf": (200, "<html>blocked</html>"), "/blog/broken.pdf": (200, b"%PDF-1.4 not a real pdf"),
+           "/blog/refused.pdf": (403, ""), "/blog/private/x.pdf": (200, "secret")}
+    pages.update(bad)
+    links = "".join(f'<p>12/20/2025 <a href="{u}">Drug notice</a></p>' for u in bad)
+    pages["/list?page=0"] = 200, pages["/list?page=0"][1].replace("<main>", "<main>" + links)
+    assert go(con, tmp_path, root)["total"] == 2
     failed = dict(con.execute("select url, detail from docs.links where status = 'failed'").fetchall())
-    assert set(failed) == {x["url"] for x in links}
-    assert "no readable text" in failed[root + "/fake.pdf"]
-    assert "robots.txt" in failed[root + "/private/x.pdf"]
-    assert "/private/x.pdf" not in hits
+    assert set(failed) == {root + u for u in bad}
+    assert "no readable text" in failed[root + "/blog/fake.pdf"]
+    assert "robots.txt" in failed[root + "/blog/private/x.pdf"]
+    assert "/blog/private/x.pdf" not in hits
 
 
-def test_file_saved_by_hand(con, tmp_path, site):
-    folder = tmp_path / "documents" / "by_hand"
-    folder.mkdir(parents=True)
-    (folder / "NH_2025-10-09_GLP-1_coverage.html").write_text(page("Notice", "Wegovy is no longer covered."))
-    go(con, tmp_path, site[0])
-    assert con.execute("select title, published from docs.documents where state = 'NH'").fetchone() == (
-        "GLP-1 coverage", date(2025, 10, 9))
+def test_a_list_that_disappears_is_reported(con, tmp_path, site):
+    root, pages, _ = site
+    pages["/list?page=0"] = 200, "<main>We have moved!</main>"
+    assert go(con, tmp_path, root) == {"saved": 0, "total": 0}
+    status, detail = con.execute("select status, detail from docs.watched_pages").fetchone()
+    assert status == "failed" and "layout may have changed" in detail
+
+
+def test_date_beside_the_link(con, tmp_path, site):
+    root, pages, _ = site
+    pages["/list?page=0"] = 200, """<main><ul><li>9/14/2025 <a href="/blog/a">Drug coverage</a></li>
+        <li>9/14/2019 <a href="/blog/b">Old drug coverage</a></li></ul></main>"""
+    pages["/blog/a"] = 200, page("Drug coverage", "Zepbound is covered.")
+    go(con, tmp_path, root)
+    assert con.execute("select published from docs.documents where url like '%/a'").fetchone() == (date(2025, 9, 14),)
+    assert con.execute("select count(*) from docs.links where url like '%/b'").fetchone() == (0,)
 
 
 def test_unofficial_site_is_rejected(con, tmp_path):
-    sources = {"since": "2025-01-01", "watch": [], "links": [{"state": "NC", "url": "https://example.com/notice.pdf"}]}
+    sources = {"since": "2025-01-01", "watch": [{"state": "NC", "url": "https://example.com/news", "link": "."}]}
     with pytest.raises(ValueError, match="not an official"):
         documents.collect(con, tmp_path, sources)
 
@@ -134,6 +144,7 @@ def test_search_finds_the_right_page(con, tmp_path, site):
     ("Not covered 10/21/2025 October 21, 2025", date(2025, 10, 21)),
     ("Dec. 11, 2025 MB# 25-039", date(2025, 12, 11)),
     ("Changes, Effective January 1, 2026 04/03/2026", date(2026, 4, 3)),
+    ("https://x.gov/web_announcement_3337_20240422.pdf", date(2024, 4, 22)),
     ("No date here", None)])
 def test_dates(text, expected):
-    assert documents.find_date("https://x.gov/a.pdf", [text]) == expected
+    assert documents.find_date(text) == expected

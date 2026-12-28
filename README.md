@@ -125,10 +125,10 @@ Checked on December 27, 2026:
 | [National Average Drug Acquisition Cost](https://data.medicaid.gov) (CMS) | Weekly, 2024 to 2026 | Comparing price per unit |
 | [Medicaid Drug Rebate Program products](https://data.medicaid.gov) (CMS) | Quarterly snapshots, Q3 2014 to Q3 2026 | Drug names, brand or generic, market and end dates |
 | [Medicaid and CHIP enrollment](https://data.medicaid.gov) (CMS) | Monthly, 2013 to August 2026; no Puerto Rico | Telling lower use from fewer people enrolled |
-| Official state notices | 11 so far: CA, MI, NC, NH, PA | Document library |
+| Official state notices | Ten states watched automatically, from January 2025 | Document library |
 | News articles | Optional, later | Background for the document library |
 
-Each spending row is one state, drug code, quarter and payment type (fee-for-service or managed care). State code `XX` is the national total, not a state.
+Each spending row is one state, drug code, quarter and payment type (fee-for-service or managed care). The data covers the 50 states, DC and Puerto Rico; state code `XX` is the national total, not a state.
 
 **How news is used:** news can suggest a cause and add background, but it can't get a number approved on its own. That takes the data or an official source. Each article is stored with its publication date, and the date must fit the quarter being explained.
 
@@ -138,24 +138,24 @@ Each spending row is one state, drug code, quarter and payment type (fee-for-ser
 
 This is the retrieval (RAG) part of the project. Code fills the library before the audit agent starts, so every run uses the same documents and every citation points to a saved copy.
 
-1. **Find:** the script reads official bulletin pages and opens new notices that look related to drugs or coverage.
+1. **Find:** on every run, the script reads each watched state's official notice page and opens new notices that look related to drugs or coverage. Nothing is picked by hand.
 2. **Check:** it keeps a notice only if the text is about GLP-1 drugs or weight-loss coverage.
 3. **Store:** the file is saved, and its text goes into DuckDB page by page with the state, date and link. If a notice's text changes, both versions are kept.
 4. **Match:** each flag is linked to notices from the same state, published from two quarters before the flagged quarter to its end.
 5. **Search:** the agent can search by keyword, state and date. A vector database isn't needed for a few dozen documents.
 
-How each state is covered, set in `pipeline/sources.json`:
+Watched states, set in `pipeline/sources.json`: **DE, GA, IL, KY, MD, MS, NC, NV, OK, SC**.
 
-| Method | States | Why |
-|---|---|---|
-| Watched automatically | NC, SC | Their bulletin lists can be read by a script |
-| Links added one at a time | CA, MI, NH, PA | The notices download, but no list a script can read was found or set up |
-| Saved by hand | MA | The site refuses scripts |
-| Not set up yet | The rest | A flag there has no document, so its cause may stay unclear |
+| Other states | Why they aren't watched |
+|---|---|
+| CO, LA, MA, ME, MN, NY | The site refuses scripts |
+| AZ, CA, HI, PA | The page is built with JavaScript, so a script sees no list |
+| AL, TN | The script couldn't connect |
+| The rest | No readable list found yet, or not checked |
 
-South Carolina's list is watched, but no notice about its January 2026 change has been found there. In Q2 2026, 3 of the 32 states with flags have a matching document; they hold about 80% of the flagged dollars.
+**Current coverage is low.** In Q2 2026, 8 of the 32 states with flags are watched, and only North Carolina has a matching notice. It holds about 18% of the flagged dollars. Many watched pages list legal notices and rarely mention GLP-1 drugs.
 
-Only `.gov` sites are used, one page per second, following each site's `robots.txt`. A site that refuses scripts is not worked around. To add a file by hand, save it as `data/documents/by_hand/NH_2025-10-09_title.pdf`.
+Only `.gov` sites are used, one page per second, following each site's `robots.txt`. A site that refuses scripts is not worked around. Each run reports which flagged states aren't watched and which pages failed.
 
 The agent never browses the web. If a document is missing, the case goes to a person.
 
@@ -269,7 +269,7 @@ Bad approvals matter most, because an approved error ends up in the insights. Sc
 ## Phases
 
 - [x] **1. Pipeline:** load the CMS files, build the metrics and flag odd numbers
-- [x] **2. Document library:** save, check, match and search official notices; add enrollment. Two states are watched automatically so far; more can be added
+- [x] **2. Document library:** save, check, match and search official notices; add enrollment. Fully automatic for ten states; coverage of the flags is still low
 - [ ] **3. Test cases and scoring:** the 30 cases, the demo copy with planted errors, the hidden answer key and the scoring script
 - [ ] **4. Audit agent:** build it on Haiku, score it with and without documents, and add the stronger model only if needed
 - [ ] **5. Insight agent and HTML page:** error report, dashboard, story and recommendations

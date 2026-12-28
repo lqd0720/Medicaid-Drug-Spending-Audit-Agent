@@ -1,19 +1,16 @@
 """Step 7: collect official notices that may explain the flags.
 
-Two kinds of source, listed in sources.json:
-  watch  bulletin pages that list new notices; every new link is checked
-  links  notices on sites whose lists a script can't read, added one at a time
-
-Files can also be saved by hand as data/documents/by_hand/NH_2025-10-09_title.pdf.
-Only official .gov sites are used. robots.txt is respected, and a site that
-refuses scripts is put on the save-by-hand list, never worked around.
+sources.json lists one official notice page per state. Each run reads those pages,
+opens the new notices and keeps the ones about GLP-1 drugs. Nothing is picked by hand.
+Only .gov sites are used, robots.txt is respected, and a site that refuses scripts
+is reported, never worked around.
 """
 import hashlib
 import io
 import json
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
@@ -53,43 +50,45 @@ def clean(text: str) -> str:
     return re.sub(r"[ \t]*\n\s*", "\n", re.sub(r"[ \t]+", " ", text)).strip()
 
 
-def read_pdf(body: bytes) -> tuple[str | None, list[str]]:
-    reader = pypdf.PdfReader(io.BytesIO(body))
-    return None, [clean(p.extract_text() or "") for p in reader.pages]
+def read_pdf(body: bytes) -> list[str]:
+    return [clean(p.extract_text() or "") for p in pypdf.PdfReader(io.BytesIO(body)).pages]
 
 
-def read_html(body: bytes) -> tuple[str | None, list[str]]:
+def read_html(body: bytes) -> list[str]:
     soup = BeautifulSoup(body, "html.parser")
-    heading = soup.find("h1") or soup.title
-    title = clean(heading.get_text(" ")) if heading else None
     main = soup.find("main") or soup.find("article") or soup.body or soup
     for tag in main(["script", "style", "nav", "header", "footer", "aside", "form"]):
         tag.decompose()
-    return title, [clean(main.get_text("\n"))]
+    return [clean(main.get_text("\n"))]
 
 
-def read_document(body: bytes) -> tuple[str | None, list[str]]:
-    title, pages = read_pdf(body) if body[:1024].lstrip().startswith(b"%PDF") else read_html(body)
+def is_pdf(body: bytes) -> bool:
+    return body[:1024].lstrip().startswith(b"%PDF")
+
+
+def read_document(body: bytes) -> list[str]:
+    pages = read_pdf(body) if is_pdf(body) else read_html(body)
     if sum(map(len, pages)) < MIN_TEXT:
         raise Refused("no readable text; the site may block scripts, or the PDF is a scan")
-    return title, pages
+    return pages
 
 
-def find_date(url: str, pages: list[str]) -> date | None:
-    """Publication date: from the web address if it has one, else the first date near the top."""
-    try:
-        if m := re.search(r"/(20\d\d)/(\d\d)/(\d\d)/", url):
-            return date(*map(int, m.groups()))
-        top = " ".join(pages[0][:1500].split())
-        for m in DATES.finditer(top):
-            if re.search(r"effective( date)?:? $", top[:m.start()], re.I):
-                continue  # when a change starts, not when the notice came out
-            if m["y"]:
-                month = [x[:3] for x in MONTHS.split("|")].index(m["m"][:3]) + 1
-                return date(int(m["y"]), month, int(m["d"]))
-            return date(int(m["y2"]), int(m["m2"]), int(m["d2"]))
-    except ValueError:
-        pass
+def find_date(*places: str) -> date | None:
+    """The first full date in a web address or text, trying each place in turn."""
+    for text in places:
+        text = " ".join(text.split())
+        try:
+            if m := re.search(r"/(20\d\d)/(\d\d)/(\d\d)/|_(20\d\d)(\d\d)(\d\d)\.pdf$", text):
+                return date(*(int(x) for x in m.groups() if x))
+            for m in DATES.finditer(text):
+                if re.search(r"effective( date)?:? $", text[:m.start()], re.I):
+                    continue  # when a change starts, not when the notice came out
+                if m["y"]:
+                    month = [x[:3] for x in MONTHS.split("|")].index(m["m"][:3]) + 1
+                    return date(int(m["y"]), month, int(m["d"]))
+                return date(int(m["y2"]), int(m["m2"]), int(m["d2"]))
+        except ValueError:
+            continue
     return None
 
 
@@ -129,25 +128,31 @@ class Site:
         return r.content
 
 
-def list_links(site: Site, source: dict, known: set[str], since: date) -> dict[str, str]:
-    """New links on a bulletin page, newest first, stopping at the first page with nothing new."""
-    found: dict[str, str] = {}
-    for page in range(source["max_pages"]):
+def list_links(site: Site, source: dict, known: set[str], since: date) -> list[dict]:
+    """New notices on a state's list, stopping at the first page with nothing new."""
+    found: dict[str, dict] = {}
+    for page in range(source.get("max_pages", 1)):
         page_url = source["url"].format(page=page)
         soup = BeautifulSoup(site.get(page_url), "html.parser")
         links = {}
         for a in (soup.find("main") or soup).find_all("a", href=True):
             parts = urlsplit(urljoin(page_url, a["href"]))
-            if re.search(source["link"], parts.path) and a.get_text(strip=True):
-                links.setdefault(parts._replace(query="", fragment="").geturl(), clean(a.get_text(" ")))
+            if parts.netloc != urlsplit(page_url).netloc or not re.search(source["link"], parts.path):
+                continue
+            title = " ".join(a.get_text(" ").split())
+            row = a.find_parent(["tr", "li", "p"])  # the date is often beside the link, not in it
+            beside = row.get_text(" ") if row and len(row.find_all("a")) <= 3 else ""
+            url = parts._replace(query="", fragment="").geturl()
+            if title:
+                links.setdefault(url, {"url": url, "title": title, "published": find_date(url, title, beside)})
         if page == 0 and not links:
             raise Refused("no notices found on the list page; its layout may have changed")
-        dates = [find_date(u, [""]) for u in links]
-        new = {u: t for u, t in links.items() if u not in known and u not in found}
-        found |= {u: t for u, t in new.items() if (find_date(u, [""]) or since) >= since}
-        if not new or (all(dates) and dates and max(dates) < since):
+        new = {u: x for u, x in links.items() if u not in known and u not in found}
+        found |= {u: x for u, x in new.items() if (x["published"] or since) >= since}
+        dates = [x["published"] for x in links.values()]
+        if not new or (all(dates) and max(dates) < since):
             break
-    return found
+    return list(found.values())
 
 
 def visit(root: str, work: list[tuple], known: set[str], since: date, suffix: str, delay: float) -> list[dict]:
@@ -160,25 +165,23 @@ def visit(root: str, work: list[tuple], known: set[str], since: date, suffix: st
         return [{"kind": k, "state": s["state"], "url": s["url"], "error": why} for k, s in work]
 
     for kind, source in work:
-        targets = {source["url"]: source.get("title")}
-        if kind == "watch":
+        notices = [source]
+        if kind == "list":
+            result = {"kind": "list", "state": source["state"], "url": source["url"]}
             try:
-                targets = list_links(site, source, known, since)
-                out.append({"kind": "watch", "state": source["state"], "url": source["url"],
-                            "new_links": len(targets)})
+                notices = list_links(site, source, known, since)
+                out.append(result | {"new_links": len(notices)})
             except (Refused, requests.RequestException) as e:
-                out.append({"kind": "watch", "state": source["state"], "url": source["url"], "error": str(e)})
+                out.append(result | {"error": str(e)[:200]})
                 continue
-        for url, title in targets.items():
-            item = {"kind": "link", "state": source["state"], "url": url, "title": title, "found_by": kind}
-            if kind == "watch" and not WORTH_OPENING.search(f"{title} {url}"):
+        for notice in notices:
+            item = {"kind": "notice", "state": source["state"], **notice}
+            if not WORTH_OPENING.search(f"{item['title']} {item['url']}"):
                 out.append(item | {"skipped": "title not about drugs or coverage"})
                 continue
             try:
-                body = site.get(url)
-                found_title, pages = read_document(body)
-                out.append(item | {"title": title or found_title, "body": body, "pages": pages,
-                                   "published": source.get("published")})
+                body = site.get(item["url"])
+                out.append(item | {"body": body, "pages": read_document(body)})
             except (Refused, requests.RequestException, pypdf.errors.PyPdfError) as e:
                 out.append(item | {"error": str(e)[:200]})
     return out
@@ -190,10 +193,10 @@ def create_tables(con) -> None:
     con.execute("create schema if not exists docs")
     con.execute("""create table if not exists docs.documents (
         doc_id varchar primary key, state varchar, title varchar, url varchar, published date,
-        found_by varchar, path varchar, text_sha256 varchar, fetched_at timestamptz, is_current boolean)""")
+        path varchar, text_sha256 varchar, fetched_at timestamptz, is_current boolean)""")
     con.execute("create table if not exists docs.pages (doc_id varchar, page integer, text varchar)")
     con.execute("""create table if not exists docs.links (
-        url varchar primary key, state varchar, title varchar, found_by varchar,
+        url varchar primary key, state varchar, title varchar, published date,
         status varchar, detail varchar, checked_at timestamptz)""")
     con.execute("""create table if not exists docs.watched_pages (
         url varchar primary key, state varchar, status varchar, detail varchar, checked_at timestamptz)""")
@@ -202,7 +205,7 @@ def create_tables(con) -> None:
 def save(con, data_dir: Path, item: dict, now: datetime) -> str:
     """Store one document if it is about GLP-1 drugs. Returns what happened."""
     text = "\n".join(item["pages"])
-    if not RELEVANT.search(f"{item['title'] or ''}\n{text}"):
+    if not RELEVANT.search(f"{item['title']}\n{text}"):
         return "not relevant"
     # Web pages change in small ways on every visit, so a version is its text, not its bytes.
     sha = hashlib.sha256(text.encode()).hexdigest()
@@ -211,46 +214,20 @@ def save(con, data_dir: Path, item: dict, now: datetime) -> str:
         con.execute("update docs.documents set is_current = (doc_id = ?) where url = ?", [doc_id, item["url"]])
         return "unchanged"
 
-    path = item.get("path")
-    if not path:
-        ext = "pdf" if item["body"][:1024].lstrip().startswith(b"%PDF") else "html"
-        file = data_dir / "documents" / item["state"] / f"{doc_id}.{ext}"
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_bytes(item["body"])
-        path = str(file.relative_to(data_dir))
-    published = item.get("published") or find_date(item["url"], item["pages"])
-    title = " ".join((item["title"] or item["pages"][0]).split())[:120]
+    ext = "pdf" if is_pdf(item["body"]) else "html"
+    file = data_dir / "documents" / item["state"] / f"{doc_id}.{ext}"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(item["body"])
+    published = item.get("published") or find_date(item["pages"][0][:1500])
     con.execute("begin")
     con.execute("update docs.documents set is_current = false where url = ?", [item["url"]])
-    con.execute("insert into docs.documents values (?, ?, ?, ?, ?, ?, ?, ?, ?, true)",
-                [doc_id, item["state"], title, item["url"], published, item["found_by"], path, sha, now])
+    con.execute("insert into docs.documents values (?, ?, ?, ?, ?, ?, ?, ?, true)",
+                [doc_id, item["state"], item["title"], item["url"], published,
+                 str(file.relative_to(data_dir)), sha, now])
     con.executemany("insert into docs.pages values (?, ?, ?)",
                     [[doc_id, i, t] for i, t in enumerate(item["pages"], 1)])
     con.execute("commit")
     return "saved"
-
-
-def read_by_hand(con, data_dir: Path, now: datetime) -> int:
-    """Add files a person saved, named STATE_YYYY-MM-DD_title.pdf (or .html)."""
-    folder = data_dir / "documents" / "by_hand"
-    folder.mkdir(parents=True, exist_ok=True)
-    saved = 0
-    for file in sorted(folder.iterdir()):
-        m = re.fullmatch(r"([A-Z]{2})_(20\d\d-\d\d-\d\d)_(.+)\.(pdf|html?)", file.name)
-        if not m:
-            if not file.name.startswith("."):
-                print(f"  {file.name}: rename it like NH_2025-10-09_title.pdf")
-            continue
-        try:
-            _, pages = read_document(file.read_bytes())
-        except (Refused, pypdf.errors.PyPdfError) as e:
-            print(f"  {file.name}: {e}")
-            continue
-        path = str(file.relative_to(data_dir))
-        saved += "saved" == save(con, data_dir, {
-            "state": m[1], "published": m[2], "title": m[3].replace("_", " "), "url": path,
-            "path": path, "pages": pages, "found_by": "by hand"}, now)
-    return saved
 
 
 def match_flags(con) -> None:
@@ -312,19 +289,17 @@ def search_documents(con, words: list[str], state: str | None = None,
 
 
 def collect(con, data_dir: Path, sources: dict | None = None, suffix: str = ".gov", delay: float = 1.0) -> dict:
-    """Visit every source, save what's relevant and match it to the flags."""
+    """Read every state's list, save what's relevant and match it to the flags."""
     sources = sources or json.loads(SOURCES.read_text())
     now, since = datetime.now(timezone.utc), date.fromisoformat(sources["since"])
     create_tables(con)
 
-    # A finished link is left alone for a week, then checked again for changes. Failures are retried.
-    seen = con.execute("select url, status, checked_at, state, title, found_by from docs.links").fetchall()
-    fresh = {u for u, s, at, *_ in seen if s != "failed" and at > now - timedelta(days=RECHECK_DAYS)}
-    listed = {x["url"] for x in sources["links"]}
-    work = [("watch", w) for w in sources["watch"]]
-    work += [("link", x) for x in sources["links"] if x["url"] not in fresh]
-    work += [("link", {"state": st, "url": u, "title": t}) for u, s, at, st, t, by in seen
-             if by == "watch" and s in ("failed", "saved") and u not in fresh and u not in listed]
+    # Retry failures every run. Check saved notices for changes once a week.
+    seen = con.execute("select url, state, title, published, status, checked_at from docs.links").fetchall()
+    due = now - timedelta(days=RECHECK_DAYS)
+    work = [("list", w) for w in sources["watch"]]
+    work += [("notice", {"url": u, "state": st, "title": t, "published": p}) for u, st, t, p, status, at in seen
+             if status == "failed" or (status == "saved" and at <= due)]
 
     by_site: dict[str, list] = {}
     for kind, s in work:
@@ -332,49 +307,45 @@ def collect(con, data_dir: Path, sources: dict | None = None, suffix: str = ".go
         if not (parts.hostname or "").endswith(suffix):
             raise ValueError(f"{s['url']} is not an official {suffix} site")
         by_site.setdefault(f"{parts.scheme}://{parts.netloc}", []).append((kind, s))
-    known = {u for u, *_ in seen}
-    with ThreadPoolExecutor(8) as pool:
-        results = [item for items in pool.map(
-            lambda kv: visit(*kv, known, since, suffix, delay), by_site.items()) for item in items]
-
+    known = {row[0] for row in seen}
     saved = 0
-    for item in results:
-        if item["kind"] == "watch":
-            con.execute("insert or replace into docs.watched_pages values (?, ?, ?, ?, ?)",
-                        [item["url"], item["state"], "failed" if "error" in item else "ok",
-                         item.get("error") or f"{item['new_links']} new links", now])
-            continue
-        detail = item.get("error") or item.get("skipped")
-        status = "failed" if "error" in item else "skipped"
-        if "pages" in item:
-            outcome = save(con, data_dir, item, now)
-            saved += outcome == "saved"
-            status = "not relevant" if outcome == "not relevant" else "saved"
-        con.execute("""insert into docs.links values (?, ?, ?, ?, ?, ?, ?)
-            on conflict (url) do update set status = excluded.status, detail = excluded.detail,
-                checked_at = excluded.checked_at, title = coalesce(excluded.title, title)""",
-            [item["url"], item["state"], item.get("title"), item.get("found_by", "link"), status, detail, now])
-    saved += read_by_hand(con, data_dir, now)
+    con.execute("delete from docs.watched_pages")
+    with ThreadPoolExecutor(12) as pool:
+        jobs = [pool.submit(visit, root, w, known, since, suffix, delay) for root, w in by_site.items()]
+        for job in as_completed(jobs):  # save each site as it finishes
+            for item in job.result():
+                if item["kind"] == "list":
+                    con.execute("insert into docs.watched_pages values (?, ?, ?, ?, ?)",
+                                [item["url"], item["state"], "failed" if "error" in item else "ok",
+                                 item.get("error") or f"{item['new_links']} new links", now])
+                    continue
+                status = "failed" if "error" in item else "skipped"
+                if "pages" in item:
+                    outcome = save(con, data_dir, item, now)
+                    saved += outcome == "saved"
+                    status = "not relevant" if outcome == "not relevant" else "saved"
+                con.execute("insert or replace into docs.links values (?, ?, ?, ?, ?, ?, ?)",
+                            [item["url"], item["state"], item["title"], item.get("published"), status,
+                             item.get("error") or item.get("skipped"), now])
     match_flags(con)
     return {"saved": saved, "total": con.execute(
         "select count(*) from docs.documents where is_current").fetchone()[0]}
 
 
 def report(con) -> None:
-    """Say what needs a person: refused notices, and flagged states with no document."""
+    """Say plainly what the library covers and what it doesn't."""
     latest = con.execute("select max(quarter) from main.number_status").fetchone()[0]
-    flagged, covered = con.execute("""
-        select count(distinct f.state), count(distinct d.state) from main.flags f
-        left join docs.flag_documents d using (state, drug, quarter_start) where f.quarter = ?""", [latest]).fetchone()
-    print(f"  {latest}: {covered} of {flagged} states with flags have a document that may explain one")
-    for state, url, detail in con.execute(
-            "select state, url, detail from docs.watched_pages where status = 'failed'").fetchall():
-        print(f"  {state} bulletin page failed: {detail}\n    {url}")
-    todo = con.execute("select state, url, detail from docs.links where status = 'failed' order by 1").fetchall()
-    # A notice saved by hand settles the state's refused links.
-    done = {r[0] for r in con.execute("select distinct state from docs.documents where found_by = 'by hand'").fetchall()}
-    todo = [t for t in todo if t[0] not in done]
-    if todo:
-        print("  Please save these by hand in data/documents/by_hand/, named like NH_2025-10-09_title.pdf:")
-    for state, url, detail in todo:
-        print(f"    {state}: {detail}\n      {url}")
+    rows = con.execute("""
+        select f.state, bool_or(w.status = 'ok'), count(d.doc_id) > 0 from main.flags f
+        left join docs.watched_pages w using (state)
+        left join docs.flag_documents d using (state, drug, quarter_start)
+        where f.quarter = ? group by 1 order by 1""", [latest]).fetchall()
+    print(f"  {latest}: {len(rows)} states have flags; {sum(bool(r[1]) for r in rows)} are watched; "
+          f"{sum(r[2] for r in rows)} have a notice that may explain one")
+    print(f"  Not watched: {' '.join(r[0] for r in rows if not r[1])}")
+    for state, detail in con.execute(
+            "select state, detail from docs.watched_pages where status = 'failed' order by 1").fetchall():
+        print(f"  {state} list failed: {detail}")
+    failed = con.execute("select state, count(*) from docs.links where status = 'failed' group by 1 order by 1").fetchall()
+    if failed:
+        print("  Notices that couldn't be read (retried next run): " + ", ".join(f"{s} {n}" for s, n in failed))

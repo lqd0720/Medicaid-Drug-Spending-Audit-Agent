@@ -20,9 +20,10 @@ What we learned about the data while building the pipeline. The general notes ar
 
 Checked 2026-12-28.
 
-- **North Carolina and South Carolina** publish bulletin lists that a script can read page by page.
-- **California and Pennsylvania** build their lists with JavaScript, so a script sees an empty page. The PDFs themselves download normally.
-- **Massachusetts** refuses scripts (error 403). **Tennessee** timed out.
+- **Ten states have a notice list a script can read:** DE, GA, IL, KY, MD, MS, NC, NV, OK and SC. Only NC, NV and MS had notices that mention GLP-1 drugs. Mississippi's list goes back only to October 2026.
+- **Arizona, California, Hawaii and Pennsylvania** build their pages with JavaScript, so a script sees no list.
+- **Colorado, Louisiana, Maine, Massachusetts, Minnesota and New York** refuse scripts. Minnesota let the script in once, then sent it to a bot check.
+- **No federal page covers every state.** Medicaid.gov lists state plan changes but refuses scripts. The FDA drug shortage list and the Federal Register are open to scripts; neither covers state coverage decisions, and neither is used.
 - **A notice often has two dates**, when it was published and when the change starts. The library uses the publication date and skips dates that follow the word "effective".
 
 ## GLP-1 drugs
