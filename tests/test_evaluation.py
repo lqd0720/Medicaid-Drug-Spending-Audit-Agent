@@ -4,9 +4,10 @@ import json
 import duckdb
 import pytest
 
+from agent.causes import ALL_CAUSES, VERDICTS
 from evaluation import baseline
 from evaluation.build import check_copy, copy_data, flagged, questions
-from evaluation.cases import CASES, CAUSES, DEMO, VERDICTS
+from evaluation.cases import CASES, DEMO
 from evaluation.plant import ACTIONS
 from evaluation.score import grade_case, report, score
 from pipeline.run import run
@@ -31,14 +32,14 @@ def test_the_cases_are_complete():
     assert [sum(c.half == h for c in CASES) for h in ("tune", "score")] == [14, 14]
     assert len({c.id for c in CASES}) == len({c.name for c in CASES}) == 28
     for n in (n for c in CASES + DEMO for n in c.numbers):
-        assert n.verdict in VERDICTS and set(n.causes) <= set(CAUSES) and (n.causes or n.verdict == "unclear")
+        assert n.verdict in VERDICTS and set(n.causes) <= set(ALL_CAUSES) and (n.causes or n.verdict == "unclear")
 
 
 def test_questions_do_not_contain_answers():
     asked = questions(CASES)
     assert len(asked) == 27 and {k for q in asked for k in q} == {"case", "copy", "numbers"}
     text = json.dumps(asked)
-    assert not any(word in text for word in [*CAUSES, "planted", "unclear", "real", "tune"])
+    assert not any(word in text for word in [*ALL_CAUSES, "planted", "unclear", "real", "tune"])
     order = [next(c.kind for c in CASES if c.id == q["case"]) for q in asked]
     assert order != sorted(order)  # the numbering doesn't group the types
 

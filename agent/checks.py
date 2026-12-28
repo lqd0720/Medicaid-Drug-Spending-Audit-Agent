@@ -1,0 +1,174 @@
+"""Code checks on what the agent says. The agent never has the last word.
+
+First, every figure it cites is looked up again. Then an approval must fit its own cause: the definition of
+each cause says what the data has to show. These checks can only stop an approval, never make one.
+"""
+from .causes import CAUSES
+from .data import STATE, BadQuery, query
+from .packet import Case, Number, Table, quote, shift
+from .settings import HUMAN_OVER
+
+
+def as_number(text) -> float | None:
+    try:
+        return float(str(text).replace(",", "").replace("$", "").replace("%", "").strip())
+    except ValueError:
+        return None
+
+
+def same(found, quoted) -> bool:
+    a, b = as_number(found), as_number(quoted)
+    if a is None or b is None:
+        return str(found).strip().lower() == str(quoted).strip().lower()
+    return abs(a - b) <= 0.01 * max(abs(a), 0.01)
+
+
+def cell_sql(table: Table, row: str, column: str) -> str:
+    name = lambda c: '"' + c.replace('"', '""') + '"'
+    # On its own lines: the agent's query may end in a comment
+    return f"select {name(column)} from (\n{table.sql}\n) where {name(table.columns[0])}::varchar = {quote(row)}"
+
+
+def evidence_problems(con, case: Case, finding: dict) -> list[str]:
+    """What is wrong with the cited figures, in words the model can act on. Adds the query to each good one."""
+    problems, about_it = [], False
+    for e in finding["evidence"]:
+        where = f"{e['table']}, row {e['row']}, column {e['column']}"
+        table = case.tables.get(e["table"])
+        if table is None:
+            problems.append(f"{where}: there is no table {e['table']}")
+        elif e["column"] not in table.columns:
+            problems.append(f"{where}: no such column")
+        else:
+            sql = cell_sql(table, e["row"], e["column"])
+            try:
+                found = [r[0] for r in query(con, sql)[1]]
+            except BadQuery:
+                found = []
+            if not found:
+                problems.append(f"{where}: no such row")
+            elif not any(same(v, e["value"]) for v in found):
+                problems.append(f"{where}: the value is {str(found[0])[:100]}, not {e['value']}")
+            else:
+                e["sql"] = sql
+                about_it |= finding["number"] in table.numbers
+    if finding["verdict"] != "unclear":
+        if len({(e["table"], e["row"], e["column"]) for e in finding["evidence"]}) < 2:
+            problems.append("give at least two different figures")
+        if not about_it:
+            problems.append(f"give at least one figure from a table about {finding['number']}")
+    for n in finding.get("notices", []):
+        text = con.cursor().execute("select text from notices where doc_id = ?", [n["doc_id"]]).fetchone()
+        flat = lambda s: " ".join(s.lower().split())
+        if text is None:
+            problems.append(f"there is no notice {n['doc_id']}")
+        elif len(n["quote"]) < 20 or flat(n["quote"]) not in flat(text[0]):
+            problems.append(f"notice {n['doc_id']}: the quote must be copied word for word, 20 characters or more")
+    return problems
+
+
+def form_problems(case: Case, findings: list[dict]) -> list[str]:
+    asked, given = [n.id for n in case.numbers], [f["number"] for f in findings]
+    problems = [] if sorted(asked) == sorted(given) else [f"give exactly one finding for each of: {', '.join(asked)}"]
+    for f in findings:
+        if f["cause"] not in CAUSES[f["verdict"]]:
+            problems.append(f"{f['number']}: the cause {f['cause']} doesn't belong to the verdict {f['verdict']}")
+    return problems
+
+
+def facts(con, drug: str, quarter: str) -> dict:
+    """The drug's own figures for one quarter, or an empty dict."""
+    cur = con.cursor()
+    cur.execute("select * from drug_quarters where state = ? and drug = ? and quarter = ?", [STATE, drug, quarter])
+    row = cur.fetchone()
+    return dict(zip([c[0] for c in cur.description], row)) if row else {}
+
+
+def approval_problem(con, number: Number, finding: dict) -> str | None:
+    """Why this approval can't stand, or None. Each rule follows from what the cause means."""
+    if number.drug is None:
+        return "a whole quarter is only released by a person"
+    drug, q, cause = number.drug, number.quarter, finding["cause"]
+    now, before = facts(con, drug, q), facts(con, drug, shift(q, -1))
+    one = lambda sql, *a: con.cursor().execute(sql, list(a)).fetchone()
+    raised = {r[0] for r in con.cursor().execute("select check_name from checks where drug = ? and quarter = ?", [drug, q]).fetchall()}
+    spend, spend_before = now.get("spend"), before.get("spend")
+
+    # Whatever the cause: these mean the number itself can't be right or can't be known
+    if bad := raised & {"invalid_values", "zero_spend"}:
+        return f"the number includes impossible or missing values ({', '.join(sorted(bad))})"
+    if spend is None:
+        return "every value is hidden"
+    if spend > HUMAN_OVER:
+        return f"over ${HUMAN_OVER / 1e6:.0f} million, so a person approves it"
+    repeated, = one("""select count(*) from (select 1 from illinois_rows where drug = ? and quarter = ?
+        and file_version = 'current' group by drug_code, payment_type having count(*) > 1)""", drug, q)
+    if repeated:
+        return "the same row appears twice"
+    version = one("""select sum(spend) from illinois_rows where drug = ? and quarter = ? and file_version = 'previous'""", drug, q)[0]
+    if version and abs(spend / version - 1) > 0.1:
+        return "CMS changed the number by over 10% in a later version"
+    lost = dict(con.cursor().execute("""
+        select coalesce(b.status, 'no row'), sum(a.spend) from illinois_rows a
+        left join illinois_rows b on b.drug_code = a.drug_code and b.payment_type = a.payment_type and b.quarter = ? and b.file_version = 'current'
+        where a.drug = ? and a.quarter = ? and a.file_version = 'current' and (b.status is null or b.status = 'hidden')
+        group by 1""", [q, drug, shift(q, -1)]).fetchall())
+    large = 0.25 * (spend_before or 0)
+    if (lost.get("hidden") or 0) > large:
+        return "rows that held over a quarter of last quarter's spending are now hidden"
+    if (lost.get("no row") or 0) > large and cause not in ("left_market", "coverage_change", "switched_drug"):
+        return "rows that held over a quarter of last quarter's spending are gone"
+
+    others = one("""select count(*) filter (b.prescriptions > 0), count(*) filter (b.prescriptions > 0 and a.prescriptions <= 0.2 * b.prescriptions),
+            median(a.prescriptions_change_pct), median(a.price_change_pct)
+        from drug_quarters a join drug_quarters b on b.state = a.state and b.drug = a.drug and b.quarter = ?
+        where a.drug = ? and a.quarter = ? and a.state <> ?""", shift(q, -1), drug, q, STATE)
+    had, collapsed, typical_rx, typical_price = others
+    price, rx = now.get("price_change_pct"), now.get("prescriptions_change_pct")
+    shares = lambda mine, theirs, part: None not in (mine, theirs) and mine * theirs > 0 and abs(theirs) >= part * abs(mine)
+
+    if cause == "price_change":
+        national = one("""select median(100 * (n.p / b.p - 1)) from
+            (select drug_code, max(national_price) as p from illinois_rows where drug = ? and quarter = ? group by 1) n
+            join (select drug_code, max(national_price) as p from illinois_rows where drug = ? and quarter = ? group by 1) b using (drug_code)""",
+            drug, q, drug, shift(q, -1))[0]
+        if not (shares(price, typical_price, 0.5) or shares(price, national, 0.5)):
+            return "the price didn't move the same way in other states or in the national average"
+    elif cause == "left_market":
+        if not (had and collapsed > had / 2 and spend <= 0.2 * (spend_before or 0)):
+            return "most other states still report the drug"
+    elif cause == "coverage_change":
+        listed = one("""select count(*) from drug_list where drug = ? and not since_first_saved_list
+            and first_listed between ? and ?""", drug, *dates(shift(q, -1), q))[0]
+        cited = [x["doc_id"] for x in finding.get("notices", [])]
+        # notice_links holds only notices that name the drug and date from the right months
+        named = cited and one("select count(*) from notice_links where drug = ? and quarter = ? and list_contains(?::varchar[], doc_id)", drug, q, cited)[0]
+        if not listed and not named:
+            return "no change on the state's drug list, and no cited notice names the drug"
+    elif cause == "switched_drug":
+        other = facts(con, finding["other_drug"], q)
+        other_before = facts(con, finding["other_drug"], shift(q, -1))
+        if not other or not other_before or finding["other_drug"] == drug:
+            return "it doesn't name the other drug"
+        mine = (now["prescriptions"] or 0) - (before.get("prescriptions") or 0)
+        theirs = (other["prescriptions"] or 0) - (other_before["prescriptions"] or 0)
+        if mine * theirs >= 0 or abs(theirs) < 0.25 * abs(mine):
+            return f"{finding['other_drug']} didn't move the other way by enough"
+    elif cause == "use_change":
+        if price is not None and abs(price) > 10:
+            return "the price moved too, so use alone doesn't explain it"
+        year = facts(con, drug, shift(q, -4)).get("prescriptions_change_pct")
+        if not (shares(rx, typical_rx, 1 / 3) or shares(rx, year, 1 / 3)):
+            return "use didn't change the same way in other states or in the same quarter last year"
+    elif cause == "earlier_quarter_wrong":
+        earlier = facts(con, drug, shift(q, -2)).get("spend")
+        if not (earlier and spend_before is not None and abs(spend / earlier - 1) <= 0.25
+                and min(abs(spend_before / earlier - 1), abs(spend_before / spend - 1)) > 0.3):
+            return "this quarter doesn't match the one before last"
+    return None
+
+
+def dates(first: str, last: str) -> tuple[str, str]:
+    """The first day of one quarter and the last day of another."""
+    end = int(last[-1]) * 3
+    return f"{first[:4]}-{int(first[-1]) * 3 - 2:02d}-01", f"{last[:4]}-{end:02d}-{30 if end in (6, 9) else 31}"

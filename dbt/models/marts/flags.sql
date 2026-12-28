@@ -1,6 +1,6 @@
 -- The SQL checks: one row per odd number and check, with the cause simple rules suggest.
 -- The rule columns are the baseline the audit agent has to beat; it must not see them.
--- The codes are explained in evaluation/cases.py.
+-- The codes are explained in agent/causes.py.
 with m as (
     select m.*, m.drug = 'All other drugs' as is_rest,
         -- With only a few states to compare, the typical state is mostly this state itself

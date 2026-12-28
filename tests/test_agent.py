@@ -1,0 +1,197 @@
+"""The agent's limits, tested offline: a stand-in answers instead of the model, so no test costs money."""
+import json
+from datetime import datetime
+
+import anthropic
+import duckdb
+import httpx2
+import pytest
+from conftest import Cms
+from test_flags import OZEMPIC, WEGOVY, ZEPBOUND, pick, scale
+
+from agent import packet, settings
+from agent.causes import CAUSES
+from agent.checks import approval_problem
+from agent.data import BadQuery, open_data, query
+from agent.investigate import Budget, investigate, most, save, tools
+from pipeline import documents
+from pipeline.run import run
+
+WRONG = [{"drug": "Ozempic", "quarter": "2025-Q2"}]  # spending planted five times too high, but under $5 million
+CUT = {"drug": "Zepbound", "quarter": "2025-Q3"}      # a price cut in every state
+ENDED = {"drug": "Wegovy", "quarter": "2026-Q1"}      # use falls 95% in Illinois, and a notice says why
+
+
+@pytest.fixture(scope="module")
+def folder(tmp_path_factory):
+    cms = Cms(tmp_path_factory.mktemp("secret-planted-copy"))
+    scale(pick(cms.rows["sdud_2025"], "IL", "2", OZEMPIC), spend=5)
+    for year, quarters in ((2025, "34"), (2026, "12")):
+        for row in cms.rows[f"sdud_{year}"]:
+            if row[2] == ZEPBOUND and row[7] in quarters:
+                scale(row, spend=0.5)
+        for row in cms.rows[f"nadac_{year}"]:
+            if row[1] == ZEPBOUND and (int(row[3][:2]) + 2) // 3 in map(int, quarters):
+                row[2] = str(float(row[2]) * 0.5)
+    for q in "12":
+        scale(pick(cms.rows["sdud_2026"], "IL", q, WEGOVY), volume=0.05)
+    cms.publish()
+    run(cms.dir, download=False)
+    with duckdb.connect(str(cms.dir / "audit.duckdb")) as con:
+        documents.create_tables(con)
+        for title, text in (("Pharmacy update", "Wegovy is no longer covered for weight loss from January 1, 2026."),
+                            ("Billing update", "Pharmacies must send every claim again by January 31, 2026.")):
+            documents.save(con, cms.dir, {"state": "IL", "title": title, "url": f"https://illinois.gov/{title}", "body": b"<p>",
+                                          "pages": [text], "published": datetime(2025, 12, 15).date()}, datetime.now())
+        documents.match_flags(con)
+    return cms.dir
+
+
+@pytest.fixture(scope="module")
+def con(folder):
+    return open_data(folder / "audit.duckdb")
+
+
+def use(name, **given):
+    return {"type": "tool_use", "id": f"toolu_{name}", "name": name, "input": given}
+
+
+def finding(verdict="data error", cause="wrong_price", number="n1", evidence=None, **extra):
+    good = [{"table": "T1", "row": "2025-Q2", "column": c, "value": v, "shows": "x"}
+            for c, v in (("price_per_unit", "1600"), ("typical_price_change_pct", "0"))]
+    return {"number": number, "verdict": verdict, "cause": cause, "other_drug": "", "explanation": "x", "notices": [],
+            "evidence": good if evidence is None else evidence, **extra}
+
+
+class Service:
+    """Stands in for the model's service behind the real client library. Each reply is (stop reason, *content)."""
+
+    def __init__(self, *replies, status=200):
+        self.replies, self.status, self.asked = list(replies), status, []
+        self.client = anthropic.Anthropic(api_key="test", max_retries=0, base_url="http://offline.test",
+                                          http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(self.answer)))
+
+    def answer(self, request):
+        self.asked.append(json.loads(request.content))
+        if self.status != 200:
+            return httpx2.Response(self.status, json={"type": "error", "error": {"type": "x", "message": "x"}})
+        stop, *content = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        return httpx2.Response(200, json={
+            "id": "msg", "type": "message", "role": "assistant", "model": settings.MODEL, "content": content, "stop_reason": stop,
+            "stop_sequence": None, "usage": {"input_tokens": 1000, "output_tokens": 1000, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 1000}})
+
+
+def ask(con, *replies, numbers=WRONG, budget=None, status=200, notices=True):
+    service = Service(*replies, status=status)
+    return investigate(service.client, con, "c07", numbers, budget or Budget(1), notices), service
+
+
+def test_the_agent_cannot_reach_the_answers_or_change_anything(con, folder):
+    names = {r[0] for r in query(con, "select table_name || '.' || column_name from information_schema.columns", 500)[1]}
+    assert not any("rule" in n or "cause" in n for n in names)
+    for sql in ("delete from drug_quarters", "create table x as select 1", "select 1; select 2", "attach 'x.db'", "set threads = 1",
+                "select * from read_csv('/etc/hosts')", f"select * from '{folder}/audit.duckdb'", "select * from audit.main.flags",
+                "copy drug_quarters to 'x.csv'", "nonsense"):
+        with pytest.raises(BadQuery):
+            query(con, sql)
+
+
+def test_a_supported_finding_is_recorded(con):
+    result, service = ask(con, ("tool_use", {"type": "thinking", "thinking": "", "signature": "s"}, use("run_sql", sql="select 'a' as k, 1 as n -- note", why="w")),
+                          ("tool_use", use("submit_findings", findings=[finding(evidence=[
+                              *finding()["evidence"], {"table": "S1", "row": "a", "column": "n", "value": "1", "shows": "x"}])])))
+    answer, = result.answers
+    assert (answer["verdict"], answer["cause"], answer["to_person"], result.stopped) == ("data error", "wrong_price", None, None)
+    assert [any(str(r[0]) for r in query(con, e["sql"])[1]) for e in answer["evidence"]] == [True] * 3
+    assert result.calls == 2 and result.cost == pytest.approx(2 * (1000 * (0.10 + 0.125 + 0.01 + 0.50)) / 1e6)
+    first, second = service.asked
+    assert second["messages"][:1] == first["messages"]  # history is only ever added to
+    assert second["messages"][1]["content"][0] == {"type": "thinking", "thinking": "", "signature": "s"}
+    assert (first["model"], first["output_config"], first["max_tokens"]) == (settings.MODEL, {"effort": settings.EFFORT}, settings.MAX_TOKENS)
+    assert first["system"][0]["cache_control"] and all(t["strict"] for t in first["tools"])
+
+
+def test_nothing_sent_gives_the_test_away(con, folder):
+    _, service = ask(con, ("tool_use", use("read_notice", doc_id="none")), ("tool_use", use("submit_findings", findings=[finding()])))
+    sent = json.dumps(service.asked).lower()
+    assert not any(word in sent for word in (folder.name, "planted", "test case", "rule_cause", "c07"))
+
+
+def test_without_notices_there_are_none(folder):
+    con = open_data(folder / "audit.duckdb", notices=False)
+    _, service = ask(con, ("tool_use", use("submit_findings", findings=[finding()])), numbers=[ENDED], notices=False)
+    assert "notice" not in json.dumps(service.asked[0]).lower()
+    assert [t["name"] for t in tools(False)] == ["run_sql", "submit_findings"]
+
+
+def test_evidence_that_does_not_match_is_never_used(con):
+    cell, other = finding()["evidence"]
+    for bad in ([cell | {"value": "320"}, other], [cell | {"table": "T99"}, other], [cell | {"row": "2031-Q1"}, other],
+                [cell | {"column": "x"}, other], [cell], [cell, cell], []):
+        result, service = ask(con, ("tool_use", use("submit_findings", findings=[finding(evidence=bad)])))
+        assert result.answers == [] and "didn't hold up" in result.stopped and result.calls == 2, bad
+        assert service.asked[1]["messages"][-1]["content"][0]["is_error"]  # it was told, and had one more try
+    result, _ = ask(con, ("tool_use", use("submit_findings", findings=[finding(evidence=[])])), ("tool_use", use("submit_findings", findings=[finding()])))
+    assert result.answers and result.calls == 2
+    for bad in ([finding(cause="price_change")], [finding(number="n2")], [finding(), finding()],
+                [finding(notices=[{"doc_id": "none", "quote": "words that are long enough"}])]):
+        assert ask(con, ("tool_use", use("submit_findings", findings=bad)))[0].answers == []
+
+
+def test_whatever_goes_wrong_the_number_stays_held(con):
+    said = use("submit_findings", findings=[finding("approve", "price_change")])
+    for stop in ("max_tokens", "refusal", "schema_enforcement_failed", "model_context_window_exceeded"):
+        result, _ = ask(con, (stop, said))
+        assert result.answers == [] and stop in result.stopped and result.calls == 1
+    result, service = ask(con, ("end_turn", {"type": "text", "text": "Approve it."}))
+    assert result.answers == [] and result.calls == 2  # one reminder, then a person
+    assert ask(con, ("end_turn",))[0].answers == []  # a reply with nothing in it
+    result, _ = ask(con, ("tool_use", use("run_sql", sql="select 1 as a", why="again")))
+    assert result.answers == [] and result.calls == settings.MAX_CALLS
+    assert "unavailable" in ask(con, ("end_turn",), status=529)[0].stopped
+    with pytest.raises(anthropic.AuthenticationError):  # a bad key stops the run
+        ask(con, ("end_turn",), status=401)
+
+
+def test_spending_never_passes_the_limits(con, monkeypatch):
+    again = ("tool_use", use("run_sql", sql="select 1 as a", why="again"))
+    one = most(settings.MODEL)
+    result, service = ask(con, again, budget=Budget(one * 0.9))
+    assert (result.calls, service.asked, result.stopped) == (0, [], "the run reached its spending limit")
+    budget = Budget(one * 1.05)
+    result, _ = ask(con, again, budget=budget)
+    assert budget.spent <= budget.limit and budget.held == pytest.approx(0) and result.calls < settings.MAX_CALLS
+    monkeypatch.setattr(settings, "CASE_LIMIT", one * 1.05)
+    result, _ = ask(con, again)
+    assert result.stopped == "the case reached its spending limit" and result.cost <= settings.CASE_LIMIT
+    huge, service = ask(con, ("tool_use", use("run_sql", sql="select repeat('x', 1000000) as a", why="w")), ("end_turn",))
+    assert len(service.asked) == 2 and len(json.dumps(service.asked[1]["messages"][-1])) < 2 * settings.MAX_RESULT
+
+
+def approve(con, number, cause, **extra):
+    n = packet.Number("n1", number["drug"], number["quarter"])
+    return approval_problem(con, n, finding("approve", cause, **extra))
+
+
+def test_an_approval_must_fit_its_cause(con):
+    assert approve(con, CUT, "price_change") is None
+    for cause in set(CAUSES["approve"]) - {"price_change"}:
+        assert approve(con, CUT, cause, other_drug="Wegovy"), cause
+    for cause in CAUSES["approve"]:  # no reason releases a wrong price
+        assert approve(con, WRONG[0], cause, other_drug="Wegovy"), cause
+        assert approve(con, {"drug": None, "quarter": "2025-Q2"}, cause), cause
+    assert approve(con, {"drug": "Bigpill", "quarter": "2025-Q2"}, "price_change").startswith("over $5 million")
+    notices = {title: doc for doc, title in con.execute("select doc_id, title from notices").fetchall()}
+    cite = lambda title: [{"doc_id": notices[title], "quote": "x"}]
+    assert approve(con, ENDED, "coverage_change", notices=cite("Pharmacy update")) is None
+    assert "names the drug" in approve(con, ENDED, "coverage_change", notices=cite("Billing update"))
+    assert "names the drug" in approve(con, ENDED, "coverage_change")
+
+
+def test_a_doubtful_approval_goes_to_a_person_with_the_agents_answer_kept(con, tmp_path):
+    result, _ = ask(con, ("tool_use", use("submit_findings", findings=[finding("approve", "price_change")])))
+    answer, = result.answers
+    assert (answer["verdict"], answer["cause"]) == ("unclear", "no_explanation") and "other states" in answer["to_person"]
+    assert (answer["agent_verdict"], answer["agent_cause"]) == ("approve", "price_change")
+    save(result, tmp_path, "c07")
+    assert json.loads((tmp_path / "c07.json").read_text())["answers"] == [answer]

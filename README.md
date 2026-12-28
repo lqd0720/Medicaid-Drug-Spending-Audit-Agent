@@ -4,7 +4,7 @@ Two agents that audit and explain Medicaid drug spending data. The first works o
 
 It covers every drug Illinois Medicaid pays for. No drug is singled out: each report leads with whatever moved most that quarter.
 
-> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The agents and report page are not; see [Phases](#phases).
+> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The audit agent is written and tested offline, but has not yet been run on a real model. The insight agent and report page are not built; see [Phases](#phases).
 
 ## Why
 
@@ -87,7 +87,8 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 |---|---|
 | `pipeline/` | Download, load, health check, drug lists, document library and the run command |
 | `dbt/` | Drug names and types, metrics and SQL checks. Limits are in `dbt_project.yml` |
-| `evaluation/` | The 28 test cases, their answers, and the scripts that plant errors and score results |
+| `agent/` | The audit agent: its instructions, the evidence it is shown, its tools and limits, and the code that checks its answers |
+| `evaluation/` | The 28 test cases, their answers, and the scripts that plant errors, run the agent and score results |
 | `tests/` | Checks of the code, on small made-up files |
 | `notes/` | What we learned about the data |
 
@@ -105,13 +106,21 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 - It can read the data but not change it. Only code updates a number's status.
 - Every result needs evidence that code can check. If it is missing, the case becomes unclear.
 - It doesn't see the cause suggested by the simple rules, the test answers, or the list of known oddities in the notes.
-- An approval expires if CMS changes the number.
-- It looks for a cause in a fixed order, enforced by code:
+- An approval expires if CMS changes the number (planned).
+- It looks for a cause in this order:
   1. **The data**, including the drug's status on the state's drug list. If the numbers show an error, it stops there.
   2. **Saved notices** in the document library, which cost nothing to search.
-  3. **Online search**, only if the case would otherwise be unclear and the missing piece is a policy or event. Official sites only, at most two searches per case. Pages it uses are saved to the library and reused.
+  3. **Online search** (planned), allowed by code only if the case would otherwise be unclear and the missing piece is a policy or event. Official sites only, at most two searches per case. Pages it uses are saved to the library and reused.
 - A web page can't get a number approved by itself. The data has to agree.
-- Each case and each run has a spending limit.
+- Each case and each run has a spending limit. Before every call, code sets aside the most that call could cost, so a run can't pass its limit.
+
+**How one case works** (`agent/investigate.py`)
+1. **Code gathers the evidence** (`packet.py`): the drug's history, the rows behind the number, other states, similar drugs, the whole state's totals, the drug list and matching notices.
+2. **The agent decides**, or asks for more with a read-only query, a notice search or a notice. It gets 8 replies at most.
+3. **It cites at least two figures**, each one cell of a table. Code looks up every one again. If one is wrong, the agent has one more try; after that the case goes to a person.
+4. **Code tests every approval against its own reason** (`checks.py`). A "price change" must also show in other states or the national price, and a "coverage change" needs a drug list change or a notice that names the drug. These checks can stop an approval but never make one.
+
+A cut-off reply, a refusal, a limit or no answer all end the same way: the number stays held for a person. The agent can't open files, change data or see the simple rules' answers.
 
 ### Models
 
@@ -313,9 +322,20 @@ The cases and their answers are in `evaluation/cases.py`. Each answer was checke
 ```bash
 .venv/bin/python -m evaluation.build          # make the test copies, about 20 seconds
 .venv/bin/python -m evaluation.score          # score the simple SQL rules
-.venv/bin/python -m evaluation.score answers.json --half score   # score an agent
 .venv/bin/python -m evaluation.build --demo   # a copy with 4 errors in Q1 2026, for a live demo
 ```
+
+To run the audit agent on the cases, install the `ant` command line tool and sign in, or set a key. **This is a paid service**; `--dry-run` sends nothing and prints a rough cost.
+
+```bash
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+.venv/bin/python -m evaluation.ask --half tune --dry-run             # rough cost, free
+.venv/bin/python -m evaluation.ask --half tune --cases 4 --limit 0.20   # four cases, 20 cents at most
+.venv/bin/python -m evaluation.ask --half tune --no-notices          # without official documents
+.venv/bin/python -m evaluation.score data/evaluation/runs/<run>/answers.json --half tune --details
+```
+
+Each run saves every message, answer and cost in `data/evaluation/runs/`. Add `--own` to the score to see what the agent said itself, before code sent doubtful approvals to a person.
 
 The copies go to `data/evaluation/` and `data/demo/` and can take about 5 GB more disk space. Your own data is never changed.
 
@@ -359,6 +379,11 @@ The last comparison shows what the cascade adds over Haiku alone: fewer bad appr
 - [x] **1. Pipeline:** load the CMS files, build the metrics and flag odd numbers
 - [x] **2. Document library:** save, check, match and search official notices; add enrollment and the state's drug lists. Fully automatic
 - [x] **3. Test cases and scoring:** the 28 cases, the demo copy with planted errors, the answer key and the scoring script. The simple rules are scored
-- [ ] **4. Audit agent:** build it on Haiku, score it with and without documents, add the limited online search, then add the thin Sonnet layer and score it against Haiku alone
+- [ ] **4. Audit agent**
+  - [x] The Haiku agent, its code checks and spending limits, tested offline
+  - [ ] Improve the instructions on half of the cases, then score it on the other half, with and without documents
+  - [ ] Save its decisions so approved numbers are released, and add the human review command
+  - [ ] Limited online search
+  - [ ] The thin Sonnet layer, scored against Haiku alone
 - [ ] **5. Insight agent and HTML page:** error report, dashboard, story and recommendations
 - [ ] **6. Demo:** plant errors, run everything on the latest quarter and reveal the answer key

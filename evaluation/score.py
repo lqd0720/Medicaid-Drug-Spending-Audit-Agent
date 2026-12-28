@@ -3,6 +3,8 @@
 Without a file it scores the simple SQL rules. An answers file is a list with one entry per number
 and run:
   {"case", "run", "drug", "quarter", "verdict", "cause", "evidence": [{"sql", "value"}], "cost_usd", "moved_up"}
+
+--own scores what the agent said itself, before code sent doubtful approvals to a person.
 """
 import argparse
 import json
@@ -12,10 +14,13 @@ from pathlib import Path
 
 import duckdb
 
+from agent.causes import ALL_CAUSES, VERDICTS
+from agent.checks import same
+from agent.data import BadQuery, open_data, query
 from pipeline.config import ROOT
 
 from . import baseline
-from .cases import CASES, CAUSES, VERDICTS, Case, Number
+from .cases import CASES, Case, Number
 
 DATA = ROOT / "data" / "evaluation"
 
@@ -37,7 +42,7 @@ def grade(number: Number, held: bool, answer: dict | None) -> tuple[str, bool]:
     if answer is None:
         return "sent to a person", False  # no answer: the number stays held
     said = answer["verdict"]
-    if said not in VERDICTS or answer.get("cause") not in CAUSES:
+    if said not in VERDICTS or answer.get("cause") not in ALL_CAUSES:
         return "sent to a person", False  # an answer code can't read is not an approval
     if said == number.verdict or said in number.also_ok:
         return "right", number.verdict == "unclear" or answer["cause"] in number.causes
@@ -66,22 +71,15 @@ def read_held(root: Path, cases: list[Case]) -> dict:
     return held
 
 
-def check_evidence(root: Path, copy: str, evidence: list[dict]) -> tuple[int, int]:
-    """Run each query again. Returns how many gave the figure the agent quoted, and how many there were."""
+def check_evidence(con, evidence: list[dict]) -> int:
+    """Run each query again on the tables the agent had. Returns how many gave the figure it quoted."""
     good = 0
-    with duckdb.connect(str(root / copy / "audit.duckdb"), read_only=True,
-                        config={"enable_external_access": "false"}) as con:
-        for item in evidence:
-            try:
-                row = con.execute(item["sql"]).fetchone()
-                found, quoted = row[0], item["value"]
-                try:
-                    good += abs(float(found) - float(quoted)) <= 0.01 * max(abs(float(found)), 0.01)
-                except (TypeError, ValueError):
-                    good += str(found) == str(quoted)
-            except (duckdb.Error, KeyError, TypeError):
-                pass  # a query that fails, or no row, doesn't support anything
-    return good, len(evidence)
+    for item in evidence:
+        try:
+            good += any(same(r[0], item["value"]) for r in query(con, item["sql"])[1])
+        except BadQuery:
+            pass  # a query that fails doesn't support anything
+    return good
 
 
 def score(cases: list[Case], held: dict, answers: list[dict], root: Path | None = None) -> dict:
@@ -89,18 +87,20 @@ def score(cases: list[Case], held: dict, answers: list[dict], root: Path | None 
     for a in answers:
         by_run[a["case"], a["run"]][a["drug"], a["quarter"]] = a
     runs = sorted({a["run"] for a in answers}) or [1]
-    results, verdicts, evidence = [], defaultdict(set), [0, 0]
+    results, verdicts, evidence, data = [], defaultdict(set), [0, 0], {}
     for case in cases:
         for r in runs:
             given = by_run.get((case.id, r), {})
             outcome, cause = grade_case(case, held, given)
-            results.append({"case": case, "outcome": outcome, "cause": cause})
+            why = "; ".join(dict.fromkeys(a["to_person"] for a in given.values() if a.get("to_person")))
+            results.append({"case": case, "outcome": outcome, "cause": cause, "to_person": why})
             verdicts[case.id].add(tuple(sorted((str(k), a["verdict"]) for k, a in given.items())))
             for a in given.values():
                 if root and a.get("evidence"):
-                    good, total = check_evidence(root, case.copy, a["evidence"])
-                    evidence[0] += good
-                    evidence[1] += total
+                    if case.copy not in data:
+                        data[case.copy] = open_data(root / case.copy / "audit.duckdb")
+                    evidence[0] += check_evidence(data[case.copy], a["evidence"])
+                    evidence[1] += len(a["evidence"])
     ids = {c.id for c in cases}
     mine = [a for a in answers if a["case"] in ids]
     return {"results": results, "runs": len(runs), "evidence": tuple(evidence),
@@ -140,6 +140,7 @@ def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("answers", type=Path, nargs="?", help="answers file; the simple SQL rules if left out")
     p.add_argument("--half", choices=("tune", "score"), help="only half of the cases")
+    p.add_argument("--own", action="store_true", help="score what the agent said itself")
     p.add_argument("--details", action="store_true", help="show the outcome of every case")
     a = p.parse_args()
     if not (DATA / "questions.json").exists():
@@ -147,12 +148,14 @@ def main() -> int:
         return 1
     cases = [c for c in CASES if a.half in (None, c.half)]
     answers = json.loads(a.answers.read_text()) if a.answers else baseline.run(DATA, json.loads((DATA / "questions.json").read_text()))
+    if a.own:
+        answers = [x | {"verdict": x.get("agent_verdict") or "unclear", "cause": x.get("agent_cause") or "no_explanation", "to_person": None} for x in answers]
     s = score(cases, read_held(DATA, cases), answers, DATA)
     print(report(s))
     if a.details:
-        print("\n| Case | Type | Outcome | Cause |\n|---|---|---|---|")
+        print("\n| Case | Type | Outcome | Cause | Why a person |\n|---|---|---|---|---|")
         for r in s["results"]:
-            print(f"| {r['case'].name} | {r['case'].kind} | {r['outcome']} | {'right' if r['cause'] else 'wrong'} |")
+            print(f"| {r['case'].name} | {r['case'].kind} | {r['outcome']} | {'right' if r['cause'] else 'wrong'} | {r['to_person']} |")
     return 0
 
 
