@@ -4,7 +4,7 @@ Two agents that audit and explain Medicaid drug spending data. The first works o
 
 It covers every drug Illinois Medicaid pays for. No drug is singled out: each report leads with whatever moved most that quarter.
 
-> **Status:** the pipeline, metrics, SQL checks and document library are built. The test cases, agents and report page are not; see [Phases](#phases).
+> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The agents and report page are not; see [Phases](#phases).
 
 ## Why
 
@@ -87,7 +87,8 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 |---|---|
 | `pipeline/` | Download, load, health check, drug lists, document library and the run command |
 | `dbt/` | Drug names and types, metrics and SQL checks. Limits are in `dbt_project.yml` |
-| `tests/` | Planted errors and damaged files |
+| `evaluation/` | The 28 test cases, their answers, and the scripts that plant errors and score results |
+| `tests/` | Checks of the code, on small made-up files |
 | `notes/` | What we learned about the data |
 
 ## The parts
@@ -103,7 +104,7 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 **Rules for the audit agent**
 - It can read the data but not change it. Only code updates a number's status.
 - Every result needs evidence that code can check. If it is missing, the case becomes unclear.
-- It doesn't see the cause suggested by the simple rules, or the list of known oddities in the notes.
+- It doesn't see the cause suggested by the simple rules, the test answers, or the list of known oddities in the notes.
 - An approval expires if CMS changes the number.
 - It looks for a cause in a fixed order, enforced by code:
   1. **The data**, including the drug's status on the state's drug list. If the numbers show an error, it stops there.
@@ -293,36 +294,46 @@ Figures are calculated in SQL, not by the agent. Every claim about a cause cites
 
 ## Evaluation
 
-28 cases with known answers, all from Illinois and kept hidden from the agent:
+28 cases with known answers, all from Illinois:
 
 | Type | Cases | Correct answer |
 |---|---|---|
-| Errors planted in a copy of the data | 15 | Data error, with the right cause |
-| Real changes: Illinois's own flagged changes before Q2 2026, across different types of drugs. Each is checked against the data before it goes in the answer key | 8 | Real change |
-| Cases without enough evidence | 5 | Unclear |
+| Errors planted in copies of the data: 5 easy, 5 medium, 5 hard | 15 | Data error, with the right cause |
+| Real changes, such as a nationwide price cut or a switch to a generic | 8 | Approve, with the right cause |
+| Cases the evidence can't settle | 5 | Unclear: send to a person |
 
-Numbers that CMS later revises are added as they appear. Cases are labeled by difficulty, and results are shown for each level:
+The cases and their answers are in `evaluation/cases.py`. Each answer was checked against the raw rows, and against an official source where the data can't show the reason.
 
-| Level | Example |
-|---|---|
-| Easy | Part of a file is missing |
-| Medium | Price jumps, but the national average cost moved too |
-| Hard | A real change in the same quarter that some rows went missing |
+```bash
+.venv/bin/python -m evaluation.build          # make the test copies, about 20 seconds
+.venv/bin/python -m evaluation.score          # score the simple SQL rules
+.venv/bin/python -m evaluation.score answers.json --half score   # score an agent
+.venv/bin/python -m evaluation.build --demo   # a copy with 4 errors in Q1 2026, for a live demo
+```
+
+The copies go to `data/evaluation/` and `data/demo/` and can take about 5 GB more disk space. Your own data is never changed.
+
+**Errors must not give themselves away.** Planted values keep CMS's format, their parts still add up, and the national total changes by the same amount. The build stops if any flag changes that the planted errors don't explain. The agent gets only a case number, drug and quarter; it never sees the answers, the case type or which copy it is working in.
 
 **Scores**
 
-| Score | What it measures | Goal |
-|---|---|---|
-| Bad approvals | Errors it approved | 0 |
-| Correct cause | Right result for the right reason | 80% or more |
-| False alarms | Real changes it called errors | Under 10% |
-| Sent to a person | Work left for the reviewer | Lower, if the scores above hold |
-| Evidence holds up | Code reruns its queries and gets the same figures | 100% |
-| Cost per case | Total cost ÷ cases, and the share that moved up | About 1 cent on Haiku |
+| Score | What it measures | Goal | Simple SQL rules |
+|---|---|---|---|
+| Bad approvals | Numbers released that should have been held | 0 | **6 of 20** |
+| Missed by the SQL checks | Errors never flagged, so approved automatically | 0 | 1 of 15 |
+| Right verdict | Approve, data error or unclear | | 14 of 28 |
+| Right verdict and cause | Right for the right reason | 80% or more | **6 of 28** |
+| False alarms | Correct numbers it called errors | Under 10% | 0 of 9 |
+| Overconfident | Called an error when the evidence can't settle it | | 4 of 5 |
+| Sent to a person without need | An answer was possible | Lower, if the scores above hold | 3 of 28 |
+| Evidence holds up | Code reruns its queries and gets the same figures | 100% | none given |
+| Cost per case | Total cost ÷ cases, and the share that moved up | About 1 cent | $0 |
 
-Bad approvals matter most, because an approved error ends up in the insights. Scores are reported separately, not blended into one.
+The rules are the score to beat. They catch every easy error, but they read missing rows as "patients stopped using the drug" and approve them.
 
-**Keeping it fair:** instructions are improved on 14 cases and scored on the other 14. Each case runs three times to check that the answer is stable. With so few cases, small differences between setups don't mean much.
+Bad approvals matter most, because an approved error ends up in the insights. Sending an error to a person is safe, so it isn't a bad approval, but it is counted. Scores are reported separately, not blended into one.
+
+**Keeping it fair:** instructions are improved on 14 cases and scored on the other 14, a split fixed before anything was scored. Each case runs three times to check that the answer is stable. With so few cases, small differences between setups don't mean much.
 
 **Comparison:** each setup runs on the same cases, to show what each part adds.
 
@@ -335,11 +346,13 @@ The last comparison shows what the cascade adds over Haiku alone: fewer bad appr
 
 **Insight checks:** every figure is correct, the cited source supports the claim, the story adds something the charts don't show, and the recommendation follows from the evidence.
 
+**Known gap in the checks:** a drug can lose up to half its spending without a flag if the loss is under about $4 million. In a test, Entresto lost 47% ($3.9 million) unnoticed.
+
 ## Phases
 
 - [x] **1. Pipeline:** load the CMS files, build the metrics and flag odd numbers
 - [x] **2. Document library:** save, check, match and search official notices; add enrollment and the state's drug lists. Fully automatic
-- [ ] **3. Test cases and scoring:** the 28 cases, the demo copy with planted errors, the hidden answer key and the scoring script
+- [x] **3. Test cases and scoring:** the 28 cases, the demo copy with planted errors, the answer key and the scoring script. The simple rules are scored
 - [ ] **4. Audit agent:** build it on Haiku, score it with and without documents, add the limited online search, then add the thin Sonnet layer and score it against Haiku alone
 - [ ] **5. Insight agent and HTML page:** error report, dashboard, story and recommendations
 - [ ] **6. Demo:** plant errors, run everything on the latest quarter and reveal the answer key

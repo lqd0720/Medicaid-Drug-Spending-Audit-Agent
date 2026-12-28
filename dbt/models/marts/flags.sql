@@ -1,5 +1,6 @@
 -- The SQL checks: one row per odd number and check, with the cause simple rules suggest.
--- rule_cause is the baseline the audit agent has to beat.
+-- The rule columns are the baseline the audit agent has to beat; it must not see them.
+-- The codes are explained in evaluation/cases.py.
 with m as (
     select m.*, m.drug = 'All other drugs' as is_rest,
         -- With only a few states to compare, the typical state is mostly this state itself
@@ -113,32 +114,32 @@ ruled as (
     select *,
         case
             when check_name = 'invalid_values'
-                then {'cause': 'data error', 'reason': 'The reported values cannot be right'}
+                then {'cause': 'data error', 'code': 'impossible_values', 'reason': 'The reported values cannot be right'}
             when check_name = 'zero_spend'
-                then {'cause': 'unclear', 'reason': 'Drugs were dispensed, but no spending is reported'}
+                then {'cause': 'unclear', 'code': 'no_explanation', 'reason': 'Drugs were dispensed, but no spending is reported'}
             when worst_rows_change < -{{ var('state_rows_drop') }} and spend_change < 0
-                then {'cause': 'data error', 'reason': printf('Rows for this state fell %.0f%% across all drugs', -100 * worst_rows_change)}
+                then {'cause': 'data error', 'code': 'incomplete_state', 'reason': printf('Rows for this state fell %.0f%% across all drugs', -100 * worst_rows_change)}
             when state_prescriptions_change < -{{ var('state_rx_change') }} and spend_change < 0
-                then {'cause': 'data error', 'reason': 'Prescriptions fell across all drugs, not just this one'}
+                then {'cause': 'data error', 'code': 'incomplete_state', 'reason': 'Prescriptions fell across all drugs, not just this one'}
             when abs(revision_pct) > {{ var('revision_change') }}
-                then {'cause': 'data error', 'reason': 'The number changed between file versions'}
+                then {'cause': 'data error', 'code': 'wrong_revision', 'reason': 'The number changed between file versions'}
             when check_name = 'cost_per_prescription'
-                then {'cause': 'data error', 'reason': 'Cost per prescription is far from the typical state'}
+                then {'cause': 'data error', 'code': 'wrong_price', 'reason': 'Cost per prescription is far from the typical state'}
             when check_name = 'price_vs_nadac'
-                then {'cause': 'data error', 'reason': 'Price is far from the national average cost'}
+                then {'cause': 'data error', 'code': 'wrong_price', 'reason': 'Price is far from the national average cost'}
             when check_name = 'price_change'
-                then {'cause': 'data error', 'reason': 'Price jumped for the same products, but not in other states'}
+                then {'cause': 'data error', 'code': 'wrong_price', 'reason': 'Price jumped for the same products, but not in other states'}
             when check_name = 'units_per_prescription'
-                then {'cause': 'data error', 'reason': 'Quantity is out of line with other states'}
+                then {'cause': 'data error', 'code': 'wrong_units', 'reason': 'Quantity is out of line with other states'}
             when check_name = 'spend_change' and abs(volume_effect) > 0.8 * abs(spend_change)
                 and coalesce(hidden_row_share_change, 0) <= {{ var('hidden_share_change') }}
-                then {'cause': 'real change', 'reason': 'Volume moved while row counts and price look normal'}
-            else {'cause': 'unclear', 'reason': 'No rule matches'}
+                then {'cause': 'real change', 'code': 'use_change', 'reason': 'Volume moved while row counts and price look normal'}
+            else {'cause': 'unclear', 'code': 'no_explanation', 'reason': 'No rule matches'}
         end as rule
     from checks
 )
 
 select
     state, drug, quarter_start, quarter, check_name, observed::double as observed, typical::double as typical,
-    dollars::double as dollars_affected, reason, rule.cause as rule_cause, rule.reason as rule_reason
+    dollars::double as dollars_affected, reason, rule.cause as rule_cause, rule.code as rule_code, rule.reason as rule_reason
 from ruled

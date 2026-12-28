@@ -27,6 +27,7 @@ Checked 2026-12-28.
 - **Illinois's public notices** can be read by a script. Each year has its own page. Six notices since January 2025 are about medicines or pharmacies; most of the rest concern other services.
 - **Illinois also publishes its Preferred Drug List** as a spreadsheet, with an archive back to March 2025. A list says whether each drug is preferred, not preferred or needs approval first. It is dated by when it takes effect, and stays in force until the next one. The layout changed in April 2026 from one status column to three, and one file uses a rare Excel format; the script reads both. A status seen in the first list may be older than that list.
 - **Other states** aren't collected, because only Illinois is reviewed. If that changes: DE, GA, KY, MD, MS, NC, NV, OK and SC have a list a script can read (the settings are in the Git history). AZ, CA, HI and PA need a browser. CO, LA, MA, ME, MN and NY refuse scripts.
+- **Illinois also has a provider notices page** (`hfs.illinois.gov/medicalproviders/notices`), with pharmacy and billing notices. It isn't collected yet.
 - **No federal page covers every state.** Medicaid.gov lists state plan changes but refuses scripts. The FDA drug shortage list and the Federal Register are open to scripts; neither covers state coverage decisions, and neither is used.
 - **A notice often has two dates**, when it was published and when the change starts. The library uses the publication date and skips dates that follow the word "effective".
 
@@ -45,9 +46,12 @@ Checked 2026-12-28.
 ## Known oddities to investigate (not for the agent)
 
 - **Illinois, Q2 2026:** prescriptions for all drugs fell 29% (5.47 to 3.87 million). Managed care fell 31%, but prescriptions paid directly by the state and enrollment fell only 2%. Every row type is there and the fall is similar across drugs. Likely missing managed care data; not confirmed.
-- **Illinois, Humira:** spending fell $37.3 million (87%) in the year to Q1 2026, against 21% in the typical state. Listed biosimilars rose far less than that. Humira is not preferred in every saved list. Cause not confirmed.
-- **Illinois, Jardiance, Q1 2026:** spending fell $16.4 million. The price of the same products fell 57%, and 51% in the typical state, so it looks like a nationwide price cut.
-- **Illinois, Xifaxan, Q4 2025:** rows disappear completely after about $3.8 million a quarter. Cause unknown.
+- **Illinois, Humira:** spending fell $37.3 million (87%) in the year to Q1 2026, against 21% in the typical state. Most of it is a switch to biosimilars: in Q3 2025 Humira lost 2,650 prescriptions while Simlandi and adalimumab-adbm gained 1,928, at a much lower price. The drug lists prefer those two, with approval, and not Humira.
+- **Illinois, Jardiance, Q1 2026:** spending fell $16.4 million. The price of the same products fell 57%, and 51% in the typical state, and the national average cost fell from $20.13 to $11.20 a tablet, so it is a nationwide price cut. Eliquis fell the same way that quarter, and Januvia in Q1 2025.
+- **Illinois, Xifaxan, Q4 2025:** rows disappear completely after about $3.8 million a quarter. Its maker left the Medicaid Drug Rebate Program on October 1, 2025, so Medicaid stopped covering it ([Maine](https://www.maine.gov/dhhs/oms/providers/provider-bulletins/discontinuation-coverage-xifaxan-rifaximin-2025-09-18), [North Carolina](https://medicaid.ncdhhs.gov/blog/2025/10/09/discontinuation-coverage-xifaxan-rifaximin)). No Illinois notice is in the library.
+- **Illinois, hospital-given cancer drugs, Q4 2024:** fee-for-service prescriptions for Keytruda, Opdivo, Darzalex Faspro, Enhertu and Tecentriq, added together, tripled from 412 to 1,252, then fell back to 833. Cause unknown.
+- **Illinois, Hemlibra, Q4 2025:** the jump is mostly rows that were hidden or reported $0 the quarter before.
+- **Illinois, Stelara:** 3 units per prescription, against 1 elsewhere, because its IV vials are counted in milliliters.
 - **Other states, Q2 2026:** the same kind of all-drug fall in NJ (44%), ME (36%), PA (33%), KS (32%), NV, KY, OH, MN, CA, IA and IN (15 to 18%). Late reporting is one possible cause.
 - **Illinois, Trulicity and Ozempic:** Illinois uses about four times the typical state's Trulicity per person and a sixth of its Ozempic injections (Q1 2026). This fits its drug lists: in every version since March 2025, Trulicity is preferred and Ozempic injections are not.
 - **Minnesota, Q2 2024:** fee-for-service rows fell to 19% of the state's median. Likely missing data; not confirmed.
