@@ -49,7 +49,6 @@ class Cms:
                         for version, people in (("P", "90000"), ("U", "100000")):
                             row = [state, state, month, "Y", version, "Y" if version == "U" else "N"]
                             self.rows["enrollment"].append(row + [people, "note, with comma"] * 19)
-        self.rows["drug_products"].append(["2026", "3"] + ["x"] * 22)
 
     def publish(self, *names):
         entries = read_manifest(self.dir)

@@ -42,10 +42,10 @@ flowchart TD
 
 **The gate:** approval is per number, so one bad state doesn't block the rest. Numbers with no flags are approved automatically. The insight agent can read only the table of approved numbers. If the pipeline fails, neither agent starts.
 
-**When the insight agent runs:** it starts once the audit agent has finished, even if some numbers are held. The whole run stops, and only the error report is produced, when:
+**When the insight agent runs:** it starts once the audit agent has finished, even if some numbers are held. It covers the latest quarter in which at least 90% of Illinois's spend is approved. Other states don't count toward the 90%, because their held numbers are never reviewed. The whole run stops, and only the error report is produced, when:
 - the pipeline or the audit agent didn't finish
 - a main file is missing or has the wrong columns
-- less than 90% of spend is approved after the audit (a starting guess)
+- less than 90% of Illinois's spend is approved after the audit, in every quarter (a starting guess)
 
 **Held numbers must not distort approved ones:**
 - A total is approved only if enough of the spend behind it is approved.
@@ -65,7 +65,7 @@ python3.11 -m venv .venv
 .venv/bin/python -m pipeline.run
 ```
 
-A run downloads only files that changed, keeps every version in `data/raw/`, and builds the results in `data/audit.duckdb`. The first run also reads recent state bulletins, which takes about a minute. Add `--skip-download` to stay offline and use what is already saved. Run the tests with `.venv/bin/python -m pytest`.
+A run downloads only files that changed, keeps every version in `data/raw/`, and builds the results in `data/audit.duckdb`. The first run also reads Illinois's notices and drug lists, which takes about half a minute. Add `--skip-download` to stay offline and use what is already saved. Run the tests with `.venv/bin/python -m pytest`.
 
 | Table | What it holds |
 |---|---|
@@ -128,40 +128,29 @@ Checked on December 27, 2026:
 |---|---|---|
 | [State Drug Utilization Data](https://data.medicaid.gov) (CMS) | 2024 to Q2 2026, about 13.2 million rows | Spend, units and prescriptions |
 | [National Average Drug Acquisition Cost](https://data.medicaid.gov) (CMS) | Weekly, 2024 to 2026 | Comparing price per unit |
-| [Medicaid Drug Rebate Program products](https://data.medicaid.gov) (CMS) | Quarterly snapshots, Q3 2014 to Q3 2026 | Drug names, brand or generic, market and end dates |
 | [Medicaid and CHIP enrollment](https://data.medicaid.gov) (CMS) | Monthly, 2013 to August 2026; no Puerto Rico | Telling lower use from fewer people enrolled |
-| Official state notices | Ten states watched automatically, from January 2025 | Document library |
+| [Illinois public notices](https://hfs.illinois.gov/info/legal/publicnotices.html) | From January 2025 | Document library |
 | [Illinois Preferred Drug Lists](https://hfs.illinois.gov/medicalproviders/pharmacy/preferred.html) | Every version since March 2025 | Which drugs Illinois prefers, and when that changed |
-| News articles | Optional, later | Background for the document library |
 
 Each spending row is one state, drug code, quarter and payment type (fee-for-service or managed care). The data covers the 50 states, DC and Puerto Rico; state code `XX` is the national total, not a state.
 
-**How news is used:** news can suggest a cause and add background, but it can't get a number approved on its own. That takes the data or an official source. Each article is stored with its publication date, and the date must fit the quarter being explained.
-
-**Scope:** GLP-1 drugs. The dashboard focuses on **Illinois**, with all other states as the comparison. All states track Illinois more closely than its neighbors do: the average gap in quarterly GLP-1 prescription changes is 2.8 points, against 4.2 for neighboring states. Notices are used to explain Illinois; the other states supply numbers.
+**Scope:** GLP-1 drugs. The dashboard focuses on **Illinois**, with all other states as the comparison. All states track Illinois more closely than its neighbors do: the average gap in quarterly GLP-1 prescription changes is 2.8 points, against 4.2 for neighboring states. Documents are collected for Illinois only; the other states supply numbers.
 
 ### Document library
 
 This is the retrieval (RAG) part of the project. Code fills the library before the audit agent starts, so every run uses the same documents and every citation points to a saved copy.
 
-1. **Find:** on every run, the script reads each watched state's official notice page and opens new notices that look related to drugs or coverage. Nothing is picked by hand.
+1. **Find:** on every run, the script reads Illinois's official notice and drug list pages and opens new notices that look related to drugs or coverage. Nothing is picked by hand.
 2. **Check:** it keeps a notice only if the text is about GLP-1 drugs or weight-loss coverage.
 3. **Store:** the file is saved, and its text goes into DuckDB page by page with the state, date and link. If a notice's text changes, both versions are kept.
 4. **Match:** each flag is linked to notices from the same state, published from two quarters before the flagged quarter to its end.
-5. **Search:** the agent can search by keyword, state and date. Drug lists can be searched too, but they are never matched to flags: a list names every drug, so it would seem to explain everything. A vector database isn't needed for a few dozen documents.
+5. **Search:** the agent can search by keyword, state and date. Drug lists can be searched too, but they are never matched to flags: a list names every drug, so it would seem to explain everything. A vector database isn't needed for so few documents.
 
-Watched states, set in `pipeline/sources.json`: **DE, GA, IL, KY, MD, MS, NC, NV, OK, SC**.
+The pages are set in `pipeline/sources.json`, so another state can be added with one line.
 
-| Other states | Why they aren't watched |
-|---|---|
-| CO, LA, MA, ME, MN, NY | The site refuses scripts |
-| AZ, CA, HI, PA | The page is built with JavaScript, so a script sees no list |
-| AL, TN | The script couldn't connect |
-| The rest | No readable list found yet, or not checked |
+**What it holds now:** 13 versions of Illinois's drug list. Illinois's public notices since January 2025 include nothing about GLP-1 drugs, so no notice explains any of its flags yet.
 
-**Current coverage is low.** In Q2 2026, 10 of the 38 states with flags are watched, and only North Carolina and Nevada have a matching notice. Illinois has none so far. Many watched pages list legal notices and rarely mention GLP-1 drugs.
-
-Only `.gov` sites are used, one page per second, following each site's `robots.txt`. A site that refuses scripts is not worked around. Each run reports which flagged states aren't watched and which pages failed.
+Only `.gov` sites are used, one page per second, following each site's `robots.txt`. A site that refuses scripts is not worked around. Each run reports how many held Illinois numbers have a matching notice, and which pages failed.
 
 If the library has nothing, the audit agent may run a limited online search (planned for phase 4; see [the rules](#the-parts)). If that finds nothing either, the case goes to a person.
 
@@ -190,7 +179,7 @@ Ratios are calculated from totals, not by averaging the ratios of individual dru
 
 **Comparisons:** last quarter, same quarter last year (from Q1 2025), before and after an event, other states, and the national average cost.
 
-**Later:** managed care share of spend, and brand vs generic share.
+**Later:** managed care share of spend.
 
 ## Checks
 
@@ -243,7 +232,7 @@ What needs fixing or attention, sorted by dollars affected. Each finding has a c
 
 ### 2. Dashboard
 
-Shows Illinois in the latest quarter it has approved numbers for. Q2 2026 is held for now, because prescriptions for all drugs fell 29%, so the charts run through Q1 2026 and the Q2 problem leads the error report. The share of spend approved is always visible, so a partial total isn't mistaken for the full one.
+Shows Illinois in the latest quarter with at least 90% of its spend approved. Q2 2026 is held for now, because prescriptions for all drugs fell 29%, so the charts run through Q1 2026 and the Q2 problem leads the error report. The share of spend approved is always visible, so a partial total isn't mistaken for the full one.
 
 | Chart | Question it answers |
 |---|---|
@@ -259,7 +248,7 @@ Shows Illinois in the latest quarter it has approved numbers for. Q2 2026 is hel
 Shown below the dashboard. The insight agent should add what the charts can't show, not repeat them:
 
 1. **What changed:** the one or two changes that matter most
-2. **Why:** the likely cause, linking numbers to coverage notices and news
+2. **Why:** the likely cause, linking numbers to official documents
 3. **How it compares:** whether other states or drugs moved the same way
 4. **What it means:** why the reader should care
 5. **What to do next:** something to check, watch or investigate, or "no action needed"
@@ -268,12 +257,12 @@ Figures are calculated in SQL, not by the agent. Every claim about a cause cites
 
 ## Evaluation
 
-About 30 cases with known answers, kept hidden from the agent:
+28 cases with known answers, all from Illinois and kept hidden from the agent:
 
 | Type | Cases | Correct answer |
 |---|---|---|
 | Errors planted in a copy of the data | 15 | Data error, with the right cause |
-| Real changes, such as four states ending GLP-1 weight-loss coverage in January 2026 | 10 | Real change |
+| Real changes: Illinois's own flagged changes before Q2 2026, such as generic liraglutide replacing Victoza. Each is checked against the data before it goes in the answer key | 8 | Real change |
 | Cases without enough evidence | 5 | Unclear |
 
 Numbers that CMS later revises are added as they appear. Cases are labeled by difficulty, and results are shown for each level:
@@ -282,7 +271,7 @@ Numbers that CMS later revises are added as they appear. Cases are labeled by di
 |---|---|
 | Easy | Part of a file is missing |
 | Medium | Price jumps, but the national average cost moved too |
-| Hard | Coverage ended in the same quarter that some rows went missing |
+| Hard | A real change in the same quarter that some rows went missing |
 
 **Scores**
 
@@ -297,7 +286,7 @@ Numbers that CMS later revises are added as they appear. Cases are labeled by di
 
 Bad approvals matter most, because an approved error ends up in the insights. Scores are reported separately, not blended into one.
 
-**Keeping it fair:** instructions are improved on 15 cases and scored on the other 15. Each case runs three times to check that the answer is stable. With so few cases, small differences between setups don't mean much.
+**Keeping it fair:** instructions are improved on 14 cases and scored on the other 14. Each case runs three times to check that the answer is stable. With so few cases, small differences between setups don't mean much.
 
 **Comparison:** each setup runs on the same cases, to show what each part adds.
 
@@ -305,17 +294,14 @@ Bad approvals matter most, because an approved error ends up in the insights. Sc
 2. Haiku without documents
 3. Haiku with official documents
 4. Haiku with documents, doubtful cases sent to a stronger model
-5. The same with news added (optional)
 
 **Insight checks:** every figure is correct, the cited source supports the claim, the story adds something the charts don't show, and the recommendation follows from the evidence.
 
 ## Phases
 
 - [x] **1. Pipeline:** load the CMS files, build the metrics and flag odd numbers
-- [x] **2. Document library:** save, check, match and search official notices; add enrollment. Fully automatic for ten states, plus Illinois's drug lists; coverage of the flags is still low
-- [ ] **3. Test cases and scoring:** the 30 cases, the demo copy with planted errors, the hidden answer key and the scoring script
+- [x] **2. Document library:** save, check, match and search official notices; add enrollment. Fully automatic for Illinois's public notices and drug lists
+- [ ] **3. Test cases and scoring:** the 28 cases, the demo copy with planted errors, the hidden answer key and the scoring script
 - [ ] **4. Audit agent:** build it on Haiku, score it with and without documents, add the limited online search, and add the stronger model only if needed
 - [ ] **5. Insight agent and HTML page:** error report, dashboard, story and recommendations
 - [ ] **6. Demo:** plant errors, run everything on the latest quarter and reveal the answer key
-
-News is optional and comes after phase 6.

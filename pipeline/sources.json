@@ -1,15 +1,6 @@
 {
   "since": "2025-01-01",
   "watch": [
-    {"state": "NC", "url": "https://medicaid.ncdhhs.gov/blog?page={page}", "link": "^/blog/\\d{4}/\\d{2}/\\d{2}/", "max_pages": 30},
-    {"state": "SC", "url": "https://www.scdhhs.gov/communications?page={page}", "link": "^/communications/[^/]+$", "max_pages": 12},
-    {"state": "MS", "url": "https://medicaid.ms.gov/news/?page={page}", "link": "^/(index\\.php/)?news/[^/]+$", "max_pages": 30},
-    {"state": "NV", "url": "https://www.medicaid.nv.gov/providers/newsannounce/default.aspx", "link": "/web_announcement_"},
-    {"state": "OK", "url": "https://oklahoma.gov/ohca/policies-and-rules/public-notices.html", "link": "\\.pdf$"},
-    {"state": "MD", "url": "https://health.maryland.gov/mmcp/Pages/Public-Notices.aspx", "link": "\\.pdf$"},
-    {"state": "DE", "url": "https://dhss.delaware.gov/dmma/home/public-information-bulletins/", "link": "\\.pdf$"},
-    {"state": "GA", "url": "https://dch.georgia.gov/meetings-notices/public-notices", "link": "^/document/"},
-    {"state": "KY", "url": "https://www.chfs.ky.gov/agencies/dms/Pages/publicnotices.aspx", "link": "\\.pdf$"},
     {"state": "IL", "url": "https://hfs.illinois.gov/info/legal/publicnotices.html", "link": "/publicnotices/"},
     {"state": "IL", "url": "https://hfs.illinois.gov/medicalproviders/pharmacy/preferred.html", "link": "(?i)pdl[^/]*\\.pdf$", "reference": true},
     {"state": "IL", "url": "https://hfs.illinois.gov/medicalproviders/pharmacy/preferred/archivedpdl.html", "link": "(?i)pdl[^/]*\\.pdf$", "reference": true}

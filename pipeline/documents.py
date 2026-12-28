@@ -1,6 +1,6 @@
 """Step 7: collect official notices that may explain the flags.
 
-sources.json lists each state's official notice pages. Each run reads those pages,
+sources.json lists Illinois's official notice pages. Each run reads those pages,
 opens the new notices and keeps the ones about GLP-1 drugs. Nothing is picked by hand.
 Pages marked "reference" hold drug lists. They can be searched, but they name every drug,
 so they are never counted as an explanation for a flag.
@@ -21,6 +21,8 @@ from urllib.robotparser import RobotFileParser
 import pypdf
 import requests
 from bs4 import BeautifulSoup
+
+from .config import FOCUS_STATE
 
 SOURCES = Path(__file__).with_name("sources.json")
 USER_AGENT = "medicaid-notice-reader/1.0 (research script)"
@@ -342,17 +344,15 @@ def collect(con, data_dir: Path, sources: dict | None = None, suffix: str = ".go
         "select count(*) from docs.documents where is_current").fetchone()[0]}
 
 
-def report(con) -> None:
+def report(con, state: str = FOCUS_STATE) -> None:
     """Say plainly what the library covers and what it doesn't."""
-    latest = con.execute("select max(quarter) from main.number_status").fetchone()[0]
-    rows = con.execute("""
-        select f.state, bool_or(w.status = 'ok'), count(d.doc_id) > 0 from main.flags f
-        left join docs.watched_pages w using (state)
-        left join docs.flag_documents d using (state, drug, quarter_start)
-        where f.quarter = ? group by 1 order by 1""", [latest]).fetchall()
-    print(f"  {latest}: {len(rows)} states have flags; {sum(bool(r[1]) for r in rows)} are watched; "
-          f"{sum(r[2] for r in rows)} have a notice that may explain one")
-    print(f"  Not watched: {' '.join(r[0] for r in rows if not r[1])}")
+    quarter, held, explained = con.execute("""
+        select s.quarter, count(*), count(*) filter (exists (
+            select 1 from docs.flag_documents d
+            where d.state = s.state and d.drug = s.drug and d.quarter_start = s.quarter_start))
+        from main.number_status s
+        where s.state = ? and s.status = 'held' group by 1 order by 1 desc limit 1""", [state]).fetchone() or ("", 0, 0)
+    print(f"  {state} {quarter}: {held} numbers held; {explained} have a notice that may explain them")
     for state, detail in con.execute(
             "select state, detail from docs.watched_pages where status = 'failed' order by 1").fetchall():
         print(f"  {state} list failed: {detail}")

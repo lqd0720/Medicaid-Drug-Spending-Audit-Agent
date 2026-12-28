@@ -14,8 +14,6 @@ What we learned about the data while building the pipeline. The general notes ar
 
 **Some drug names contain commas**, such as `"IMFINZI, 1"`. DuckDB's automatic CSV detection missed the quoting, so it is set explicitly. Spending files also cut drug names to 10 characters, so drugs are matched by code, never by name.
 
-**The drug product file holds a snapshot for every quarter since Q3 2014**, so each drug code appears many times. Joining to it without picking a quarter would multiply spending.
-
 **The enrollment file lists every month twice**, an early figure (`P`) and an updated one (`U`). The updated one is used when it exists. Puerto Rico is not in the file, so its per-person metric is blank. So is the national total's, because dividing it by a sum without Puerto Rico would be misleading.
 
 **An enrollment of 0 means the state couldn't report.** Rhode Island shows 0 for December 2024, with the footnote "Unable to Provide Data due to System Limitations". It is treated as missing, so the per-person metric is blank for that quarter.
@@ -26,10 +24,9 @@ What we learned about the data while building the pipeline. The general notes ar
 
 Checked 2026-12-28.
 
-- **Ten states have a notice list a script can read:** DE, GA, IL, KY, MD, MS, NC, NV, OK and SC. Only NC, NV and MS had notices that mention GLP-1 drugs. Mississippi's list goes back only to October 2026.
+- **Illinois's public notices** can be read by a script. None since January 2025 mentions GLP-1 drugs.
 - **Illinois also publishes its Preferred Drug List**, with an archive. The library keeps each version since March 2025. A list says whether each drug is preferred, not preferred or needs approval first. It is dated by when it takes effect, and stays in force until the next one.
-- **Arizona, California, Hawaii and Pennsylvania** build their pages with JavaScript, so a script sees no list.
-- **Colorado, Louisiana, Maine, Massachusetts, Minnesota and New York** refuse scripts. Minnesota let the script in once, then sent it to a bot check.
+- **Other states** aren't collected, because only Illinois is reviewed. If that changes: DE, GA, KY, MD, MS, NC, NV, OK and SC have a list a script can read (the settings are in the Git history). AZ, CA, HI and PA need a browser. CO, LA, MA, ME, MN and NY refuse scripts.
 - **No federal page covers every state.** Medicaid.gov lists state plan changes but refuses scripts. The FDA drug shortage list and the Federal Register are open to scripts; neither covers state coverage decisions, and neither is used.
 - **A notice often has two dates**, when it was published and when the change starts. The library uses the publication date and skips dates that follow the word "effective".
 
