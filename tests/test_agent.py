@@ -194,6 +194,13 @@ def test_an_approval_must_fit_its_cause(con):
     assert "names the drug" in approve(con, ENDED, "coverage_change")
 
 
+def test_a_cause_that_hardly_moved_explains_nothing(folder):
+    con = open_data(folder / "audit.duckdb")
+    con.execute("update drug_quarters set price_change_pct = 3, prescriptions_change_pct = 3 where drug = 'Zepbound' and quarter = '2025-Q3'")
+    for cause in ("price_change", "use_change", "switched_drug"):  # even though every state shows the same
+        assert "hardly moved" in approve(con, CUT, cause, other_drug="Wegovy")
+
+
 def test_a_doubtful_approval_goes_to_a_person_with_the_agents_answer_kept(con, tmp_path):
     result, _ = ask(con, ("tool_use", use("submit_findings", findings=[finding("approve", "price_change")])))
     answer, = result.answers
@@ -207,10 +214,11 @@ def test_a_switch_must_look_like_patients_moving(folder):
     """The brand loses 800 prescriptions. What the other drug and the missing rows show decides the rest."""
     def outcome(gained=300_000, other_type="Asthma", row_gone=False, states_now=40, cause="switched_drug"):
         con = open_data(folder / "audit.duckdb")
-        for drug, kind, quarter, rx, spend in (("Brand", "Asthma", "2025-Q1", 1000, 1e6), ("Brand", "Asthma", "2025-Q2", 200, 2e5),
-                                               ("Generic", other_type, "2025-Q1", 100, 5e4), ("Generic", other_type, "2025-Q2", 900, 5e4 + gained)):
-            con.execute("insert into drug_quarters by name select 'IL' as state, ? as drug, ? as drug_type, ? as quarter, ? as prescriptions, ? as spend",
-                        [drug, kind, quarter, rx, spend])
+        for drug, kind, quarter, rx, spend, change in (
+                ("Brand", "Asthma", "2025-Q1", 1000, 1e6, 0), ("Brand", "Asthma", "2025-Q2", 200, 2e5, -80),
+                ("Generic", other_type, "2025-Q1", 100, 5e4, 0), ("Generic", other_type, "2025-Q2", 900, 5e4 + gained, 800)):
+            con.execute("insert into drug_quarters by name select 'IL' as state, ? as drug, ? as drug_type, ? as quarter, ? as prescriptions, ? as spend, "
+                        "? as prescriptions_change_pct", [drug, kind, quarter, rx, spend, change])
         for quarter, payment, spend in (("2025-Q1", "managed care", 8e5), ("2025-Q1", "fee-for-service", 2e5),
                                         ("2025-Q2", "managed care", 1e5), ("2025-Q2", "fee-for-service", 1e5)):
             if not (row_gone and (quarter, payment) == ("2025-Q2", "managed care")):

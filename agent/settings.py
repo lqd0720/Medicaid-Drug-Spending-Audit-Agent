@@ -10,6 +10,9 @@ CASE_LIMIT = 0.05        # dollars per case
 RUN_LIMIT = 1.00         # dollars per run, unless the command says otherwise
 PARALLEL = 4             # cases at the same time
 
+MIN_APPROVED = 0.90      # share of the quarter's spend that must be approved before the insight agent starts
+TOP_CHANGES = 5          # largest yearly rises, and as many falls, that the insight agent gets the background of
+
 HUMAN_OVER = 5_000_000   # a person approves any number above this, whatever the agent says
 
 # Dollars per million tokens: new input, input written to the cache, input read from it, output.

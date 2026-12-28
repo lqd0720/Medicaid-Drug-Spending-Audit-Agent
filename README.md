@@ -4,7 +4,7 @@ Two agents that audit and explain Medicaid drug spending data. The first works o
 
 It covers every drug Illinois Medicaid pays for. No drug is singled out: each report leads with whatever moved most that quarter.
 
-> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The audit agent is written and tested offline, but has not yet been run on a real model. The insight agent and report page are not built; see [Phases](#phases).
+> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The audit agent and its handoff to the insight agent are written and tested offline, but have not yet been run on a real model. The insight agent and report page are not built; see [Phases](#phases).
 
 ## Why
 
@@ -24,8 +24,9 @@ flowchart TD
     D --> E[SQL checks flag odd numbers]
     E -->|pipeline complete| L[Collect official documents for the flags]
     L --> F[Audit agent reviews each case]
-    F -->|real change| G[Approved numbers]
+    F -->|real change| G[Approved numbers, with cause and evidence]
     F -->|data error| H[Held back]
+    H -->|only the drug and the reason| I
     F -->|unclear| R[Human review]
     R -->|approved by a person| G
     G --> I[Insight agent: story and recommendations]
@@ -39,12 +40,13 @@ flowchart TD
 3. **Metrics:** build the metrics in dbt.
 4. **SQL checks:** flag odd numbers. Flagged numbers are held immediately. See [Checks](#checks).
 5. **Collect documents:** code checks official sites for new notices, saves the relevant ones and matches them to the flags. See [Document library](#document-library).
-6. **Audit agent:** starts only when the pipeline has completed, and reviews Illinois only, to keep costs low. Other states' held numbers stay out of the comparisons. Code groups related flags into cases and gathers the basic evidence. When a whole state is held for one reason, that is one case, not hundreds. The agent investigates each case with SQL first, then the document library, and searches online only as a last resort. Every flagged number gets its own result: real change (approved), data error or unclear.
-7. **Insight agent:** tells the story behind the approved numbers, cites its sources and recommends next steps.
+6. **Audit agent:** starts only when the pipeline has completed, and reviews Illinois only, to keep costs low. On the dashboard, other states' held numbers stay out of the comparisons. Code groups related flags into cases and gathers the basic evidence. When a whole state is held for one reason, that is one case, not hundreds. The agent investigates each case with SQL first, then the document library, and searches online only as a last resort. Every flagged number gets its own result: real change (approved), data error or unclear.
+7. **Handoff:** code passes on what the audit agent found. See [Handoff](#handoff-from-the-audit-agent-to-the-insight-agent).
+8. **Insight agent:** starts only then. It tells the story behind the approved numbers, cites its sources and recommends next steps. It doesn't check the numbers again.
 
-**The gate:** approval is per number, so one bad state doesn't block the rest. Numbers with no flags are approved automatically. The insight agent can read only the table of approved numbers. If the pipeline fails, neither agent starts.
+**The gate:** approval is per number, so one bad state doesn't block the rest. Numbers with no flags are approved automatically. The insight agent sees a copy of the data in which Illinois's held numbers are blank. If the pipeline fails, neither agent starts.
 
-**When the insight agent runs:** it starts once the audit agent has finished, even if some numbers are held. It covers the latest quarter in which at least 90% of Illinois's spend is approved. Other states don't count toward the 90%, because their held numbers are never reviewed. The whole run stops, and only the error report is produced, when:
+**When the insight agent runs:** it starts once the audit agent has finished, even if some numbers are held. It covers the latest quarter that has been audited since the data last changed and in which at least 90% of Illinois's spend is approved. Other states don't count toward the 90%, because their held numbers are never reviewed. The whole run stops, and only the error report is produced, when:
 - the pipeline or the audit agent didn't finish
 - a main file is missing or has the wrong columns
 - less than 90% of Illinois's spend is approved after the audit, in every quarter (a starting guess)
@@ -77,7 +79,8 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 | `metrics_state_drug_quarter` | The core metrics and comparisons, by state, drug and quarter |
 | `drug_status` | Whether Illinois prefers each drug, and when that changed, with a link to the list |
 | `flags` | Odd numbers, with the cause suggested by simple rules |
-| `number_status` | The gate: approved, held, or hidden by CMS |
+| `number_status` | The gate: approved, held, or hidden by CMS, with who decided, the cause, and why a number is held |
+| `ops.decisions` | Every decision of the audit agent or a person, with its evidence |
 | `revisions` | Changes between file versions (empty until CMS revises a file) |
 | `docs.documents`, `docs.pages` | Official notices and their text |
 | `docs.flag_documents` | Which notices may explain each flag, best match first |
@@ -87,7 +90,7 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 |---|---|
 | `pipeline/` | Download, load, health check, drug lists, document library and the run command |
 | `dbt/` | Drug names and types, metrics and SQL checks. Limits are in `dbt_project.yml` |
-| `agent/` | The audit agent: its instructions, the evidence it is shown, its tools and limits, and the code that checks its answers |
+| `agent/` | The audit agent: its instructions, the evidence it is shown, its tools and limits, the code that checks its answers, and the handoff to the insight agent |
 | `evaluation/` | The 28 test cases, their answers, and the scripts that plant errors, run the agent and score results |
 | `tests/` | Checks of the code, on small made-up files |
 | `notes/` | What we learned about the data |
@@ -106,7 +109,7 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 - It can read the data but not change it. Only code updates a number's status.
 - Every result needs evidence that code can check. If it is missing, the case becomes unclear.
 - It doesn't see the cause suggested by the simple rules, the test answers, or the list of known oddities in the notes.
-- An approval expires if CMS changes the number (planned).
+- A decision expires if CMS changes the number or the one before it, or if another check flags it.
 - It looks for a cause in this order:
   1. **The data**, including the drug's status on the state's drug list. If the numbers show an error, it stops there.
   2. **Saved notices** in the document library, which cost nothing to search.
@@ -118,9 +121,34 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 1. **Code gathers the evidence** (`packet.py`): the drug's history, the rows behind the number, other states, similar drugs, the whole state's totals, the drug list and matching notices.
 2. **The agent decides**, or asks for more with a read-only query, a notice search or a notice. It gets 8 replies at most.
 3. **It cites at least two figures**, each one cell of a table. Code looks up every one again. If one is wrong, the agent has one more try; after that the case goes to a person.
-4. **Code tests every approval against its own reason** (`checks.py`). A "price change" must also show in other states or the national price, a "switch" needs another drug of the same type to gain the patients, and a "coverage change" needs a drug list change or a notice that names the drug. If large rows vanished while most states still report them, no reason is enough. These checks can stop an approval but never make one.
+4. **Code tests every approval against its own reason** (`checks.py`). A "price change" must also show in other states or the national price, a cause that moved less than 10% explains nothing, a "switch" needs another drug of the same type to gain the patients, and a "coverage change" needs a drug list change or a notice that names the drug. If large rows vanished while most states still report them, no reason is enough. These checks can stop an approval but never make one.
 
 A cut-off reply, a refusal, a limit or no answer all end the same way: the number stays held for a person. The agent can't open files, change data or see the simple rules' answers.
+
+### Handoff from the audit agent to the insight agent
+
+The two agents run one after the other. Between them, plain code (`agent/handoff.py`) decides what is passed on:
+
+| Numbers | What the insight agent gets |
+|---|---|
+| Released after a review | The cause, the figures behind it, any notice, and how certain it is: "backed by an official source" only if a notice or the drug list supports it, otherwise "likely" |
+| Still held | The drug, the quarter and why. Never a value |
+| The 5 largest yearly rises and falls, when no reviewed cause explains them | The same kind of evidence tables the audit agent uses, compared with a year ago, plus notices that name the drug. Any cause found there is a "possible explanation" |
+
+- **Only facts code can look up are passed.** The audit agent's own sentences stay in the error report, because they may quote held figures.
+- **Every figure is looked up again** in the copy where held numbers are blank. One that no longer matches is left out. Changes measured from a held quarter are blank too, because they would give the held number away.
+- **A cause belongs to its own quarter and check.** A finding about units per prescription doesn't explain a year's change in spending.
+- **The insight agent can't make a cause sound more certain** than it is in the handoff.
+
+Decisions are saved in `ops.decisions`, outside dbt, so a pipeline run never loses them. Running the audit again on the same data asks nothing and costs nothing.
+
+```bash
+.venv/bin/python -m agent.run --dry-run   # how many cases, and a rough cost. Free
+.venv/bin/python -m agent.run             # review the held numbers. This is a paid service
+.venv/bin/python -m agent.handoff         # show what the insight agent would get. Free
+```
+
+The audit takes the newest quarter that isn't held as a whole, any later quarter that is (as one case), and held numbers from the year before that belong to the drugs that moved most. Today that is 92 cases.
 
 ### Models
 
@@ -382,7 +410,8 @@ The last comparison shows what the cascade adds over Haiku alone: fewer bad appr
 - [ ] **4. Audit agent**
   - [x] The Haiku agent, its code checks and spending limits, tested offline
   - [ ] Improve the instructions on half of the cases, then score it on the other half, with and without documents
-  - [ ] Save its decisions so approved numbers are released, and add the human review command
+  - [x] Save its decisions, release approved numbers, and pass causes and evidence to the insight agent
+  - [ ] The human review command
   - [ ] Limited online search
   - [ ] The thin Sonnet layer, scored against Haiku alone
 - [ ] **5. Insight agent and HTML page:** error report, dashboard, story and recommendations

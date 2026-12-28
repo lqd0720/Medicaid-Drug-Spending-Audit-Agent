@@ -8,7 +8,7 @@ models:
       - name: rule_cause
         data_tests: [{accepted_values: {arguments: {values: [data error, real change, unclear]}}}]
   - name: number_status
-    description: The gate. Only approved numbers may reach the dashboard and the insight agent.
+    description: The gate. Only approved numbers may reach the dashboard and the insight agent. Says who decided, the cause, and why a number is held.
   - name: revisions
     description: Change in each number between the last two versions of a file.
   - name: drug_status

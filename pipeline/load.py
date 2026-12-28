@@ -27,6 +27,24 @@ def connect(data_dir: Path) -> duckdb.DuckDBPyConnection:
             row_count bigint, loaded_at timestamptz default now(),
             recency integer,  -- 1 = current version, 2 = the one before, ...
             primary key (dataset, version_id))""")
+    # What the audit agent or a person decided. dbt only reads it, so a pipeline run never loses a decision.
+    con.execute("""
+        create table if not exists ops.decisions (
+            decided_at timestamptz default now(),
+            decided_by varchar,   -- agent or person
+            state varchar,
+            drug varchar,         -- null means every drug in the state
+            quarter varchar,
+            fingerprint varchar,  -- the number as it was reviewed: if it changes, the decision expires
+            verdict varchar, cause varchar, other_drug varchar,
+            official boolean,     -- a notice or the drug list backs the cause
+            evidence varchar, notices varchar,  -- JSON
+            explanation varchar, to_person varchar, agent_verdict varchar, agent_cause varchar,
+            model varchar, run_id varchar)""")
+    con.execute("""
+        create table if not exists ops.audits (
+            run_id varchar primary key, quarter varchar, started_at timestamptz, finished_at timestamptz,
+            status varchar, detail varchar, model varchar, cases integer, cost_usd double)""")
     con.execute("""
         create table if not exists ops.runs (
             run_id varchar primary key, started_at timestamptz,

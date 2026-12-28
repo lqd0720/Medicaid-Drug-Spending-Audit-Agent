@@ -86,6 +86,24 @@ def facts(con, drug: str, quarter: str) -> dict:
     return dict(zip([c[0] for c in cur.description], row)) if row else {}
 
 
+def names_the_drug(con, number: Number, finding: dict) -> bool:
+    """Whether it cites a notice that names the drug and dates from the right months. notice_links holds only those."""
+    cited = [x["doc_id"] for x in finding.get("notices", [])]
+    return bool(cited) and con.cursor().execute("select count(*) from notice_links where drug = ? and quarter = ? and list_contains(?::varchar[], doc_id)",
+                                                [number.drug, number.quarter, cited]).fetchone()[0] > 0
+
+
+def list_changed(con, number: Number) -> bool:
+    return con.cursor().execute("select count(*) from drug_list where drug = ? and not since_first_saved_list and first_listed between ? and ?",
+                                [number.drug, *dates(shift(number.quarter, -1), number.quarter)]).fetchone()[0] > 0
+
+
+def official(con, number: Number, finding: dict) -> bool:
+    """Whether an official source backs the cause. Notices and lists speak about coverage and products, not about prices or use."""
+    return (finding["cause"] in ("coverage_change", "switched_drug", "left_market") and number.drug is not None
+            and (names_the_drug(con, number, finding) or list_changed(con, number)))
+
+
 def approval_problem(con, number: Number, finding: dict) -> str | None:
     """Why this approval can't stand, or None. Each rule follows from what the cause means."""
     if number.drug is None:
@@ -119,9 +137,7 @@ def approval_problem(con, number: Number, finding: dict) -> str | None:
         from illinois_rows a left join states s using (drug_code)
         left join illinois_rows b on b.drug_code = a.drug_code and b.payment_type = a.payment_type and b.quarter = $now and b.file_version = 'current'
         where a.drug = $drug and a.quarter = $before and a.file_version = 'current'""", {"drug": drug, "now": q, "before": shift(q, -1)})
-    # notice_links holds only notices that name the drug and date from the right months
-    cited = [x["doc_id"] for x in finding.get("notices", [])]
-    named = cited and one("select count(*) from notice_links where drug = ? and quarter = ? and list_contains(?::varchar[], doc_id)", [drug, q, cited])[0]
+    named = names_the_drug(con, number, finding)
     large = 0.25 * (spend_before or 0)
     if (hidden or 0) > large:
         return "rows that held over a quarter of last quarter's spending are now hidden"
@@ -138,6 +154,11 @@ def approval_problem(con, number: Number, finding: dict) -> str | None:
     price, rx = now.get("price_change_pct"), now.get("prescriptions_change_pct")
     shares = lambda mine, theirs, part: None not in (mine, theirs) and mine * theirs > 0 and abs(theirs) >= part * abs(mine)
 
+    # A cause that hardly moved can't explain why the number looked odd
+    moved_by = {"price_change": price, "use_change": rx, "switched_drug": rx}
+    if cause in moved_by and abs(moved_by[cause] or 0) < 10:
+        return f"{'the price' if cause == 'price_change' else 'use'} hardly moved, so it doesn't explain the number"
+
     if cause == "price_change":
         national = one("""select median(100 * (n.p / b.p - 1)) from
             (select drug_code, max(national_price) as p from illinois_rows where drug = ? and quarter = ? group by 1) n
@@ -149,9 +170,7 @@ def approval_problem(con, number: Number, finding: dict) -> str | None:
         if not (had and collapsed > had / 2 and spend <= 0.2 * (spend_before or 0)):
             return "most other states still report the drug"
     elif cause == "coverage_change":
-        listed = one("""select count(*) from drug_list where drug = ? and not since_first_saved_list
-            and first_listed between ? and ?""", [drug, *dates(shift(q, -1), q)])[0]
-        if not listed and not named:
+        if not named and not list_changed(con, number):
             return "no change on the state's drug list, and no cited notice names the drug"
     elif cause == "switched_drug":
         other = facts(con, finding["other_drug"], q)

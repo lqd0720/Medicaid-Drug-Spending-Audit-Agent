@@ -16,6 +16,7 @@ import duckdb
 
 from pipeline.config import ROOT
 from pipeline.documents import match_flags
+from pipeline.load import connect
 
 from .cases import CASES, DEMO, Case
 from .plant import ACTIONS
@@ -33,6 +34,9 @@ def copy_data(source: Path, target: Path) -> None:
     clone = subprocess.run(["cp", "-c", source / "audit.duckdb", target / "audit.duckdb"], capture_output=True)
     if clone.returncode:
         shutil.copyfile(source / "audit.duckdb", target / "audit.duckdb")
+    with connect(target) as con:  # decisions made on the real data must not answer the test
+        con.execute("delete from ops.decisions")
+        con.execute("delete from ops.audits")
 
 
 def flagged(db: Path) -> dict[tuple, set]:

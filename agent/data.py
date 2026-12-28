@@ -2,6 +2,9 @@
 
 It is a copy in memory. The causes suggested by the simple rules are never copied, and the source file is
 detached before the agent can ask anything, so no query can reach them.
+
+The insight agent gets the same tables with Illinois's held numbers blanked (approved_only). Other states' numbers
+stay: a change that happens everywhere is flagged everywhere, so blanking them would hide that it is real.
 """
 import threading
 from pathlib import Path
@@ -54,6 +57,22 @@ NOTICES = {
         where state = '{STATE}' and is_current group by all""",
     "notice_links": f"select drug, quarter, doc_id, rank from audit.docs.flag_documents where state = '{STATE}'",
 }
+HELD = f"(select state, drug, quarter from audit.main.number_status where state = '{STATE}' and status = 'held')"
+WHOLE = f"(select state, quarter from audit.main.number_status where state = '{STATE}' and held_because = 'whole state')"
+NEXT = "case when right(quarter, 1) = '4' then (left(quarter, 4)::int + 1) || '-Q1' else left(quarter, 6) || (right(quarter, 1)::int + 1) end"
+CHANGES = ("spend_change_pct", "prescriptions_change_pct", "price_change_pct")
+VALUES = ("spend", "units", "prescriptions", "price_per_unit", "units_per_prescription", "cost_per_prescription",
+          "price_vs_national", "row_count", "hidden_rows", *CHANGES)
+blank = lambda columns: ", ".join(f"{c} = null" for c in columns)
+MASK = [
+    f"update drug_quarters set {blank(VALUES)} where (state, drug, quarter) in {HELD}",
+    # A change that starts from a held number would give the held number away
+    f"update drug_quarters set {blank(CHANGES)} where (state, drug, quarter) in (select (state, drug, {NEXT}) from {HELD})",
+    f"update illinois_rows set status = 'held', {blank(('units', 'prescriptions', 'spend', 'price_per_unit'))} "
+    f"where ('{STATE}', drug, quarter) in {HELD}",
+    f"update state_totals set {blank(('row_count', 'hidden_rows', 'prescriptions', 'spend'))} where (state, quarter) in {WHOLE}",
+    "delete from checks",  # their reasons quote figures
+]
 TIMEOUT = 10  # seconds per query
 
 
@@ -61,13 +80,15 @@ class BadQuery(Exception):
     """The query can't be run. The message is written for the model."""
 
 
-def open_data(audit_db: Path, notices: bool = True) -> duckdb.DuckDBPyConnection:
+def open_data(audit_db: Path, notices: bool = True, approved_only: bool = False) -> duckdb.DuckDBPyConnection:
     con = duckdb.connect()
     con.execute(f"attach '{audit_db}' as audit (read_only)")
     for name, sql in (TABLES | (NOTICES if notices else {})).items():
         con.execute("use audit")  # the source's views name their tables without the database
         con.execute(f"create table memory.main.{name} as {sql}")
     con.execute("use memory")
+    for sql in MASK if approved_only else []:
+        con.execute(sql)
     con.execute("detach audit")
     con.execute("set enable_external_access = false")
     con.execute("set lock_configuration = true")

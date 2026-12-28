@@ -11,29 +11,17 @@ in it, stays here.
 import argparse
 import json
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
 import anthropic
 
-from agent import packet, settings
+from agent import settings
 from agent.data import open_data
-from agent.investigate import Budget, investigate, save, system, tools
+from agent.investigate import Budget, Job, estimate, review
 
 from .cases import CASES
 from .score import DATA
-
-# For the dry run only: digits make short tokens. Replies per case, and tokens per reply with thinking
-CHARS_PER_TOKEN, REPLIES, REPLY_TOKENS = 2.5, 4, 1500
-
-
-def estimate(first_prompt: int, shared: int) -> float:
-    """Rough dollars for one case: the prompt is written to the cache once and read back on each reply."""
-    _, written, read, out = settings.PRICES[settings.MODEL]
-    prompt = (first_prompt + shared) / CHARS_PER_TOKEN
-    grown = REPLIES * REPLY_TOKENS
-    return (prompt * written + (REPLIES - 1) * (prompt + grown) * read + grown * (written + out)) / 1e6
 
 
 def main() -> int:
@@ -53,42 +41,25 @@ def main() -> int:
     notices = not a.no_notices
     data = {name: open_data(DATA / name / "audit.duckdb", notices) for name in sorted({q["copy"] for q in questions})}
 
+    jobs = [Job(f"{q['case']}-run{run}", data[q["copy"]], q["case"], q["numbers"]) for run in range(1, a.runs + 1) for q in questions]
     if a.dry_run:
-        shared, total = len(system(notices)) + len(json.dumps(tools(notices))), 0.0
-        for q in questions:
-            size = len(packet.text(packet.build(data[q["copy"]], q["case"], q["numbers"], notices)))
-            total += estimate(size, shared)
-        print(f"{len(questions)} cases, {a.runs} run(s): about ${total * a.runs:.2f} on {settings.MODEL}. A rough guess until it is measured. Nothing was sent.")
+        print(f"{len(questions)} cases, {a.runs} run(s): about ${estimate(jobs, notices):.2f} on {settings.MODEL}. "
+              "A rough guess until it is measured. Nothing was sent.")
         return 0
 
-    client, budget = anthropic.Anthropic(max_retries=4), Budget(a.limit)
+    budget, answers = Budget(a.limit), []
     out = DATA / "runs" / datetime.now().strftime("%Y%m%d-%H%M%S")
 
-    answers = []
-
-    def ask(job):
-        run, q = job
-        if budget.limit == 0:
-            return  # the run was stopped: leave the case out instead of recording an answer it never gave
-        try:
-            r = investigate(client, data[q["copy"]], q["case"], q["numbers"], budget, notices)
-        except Exception:
-            budget.stop()  # the cases still waiting must not go on spending
-            raise
-        save(r, out, f"{q['case']}-run{run}")
-        print(f"  {q['case']} run {run}: {r.stopped or ', '.join(x['verdict'] for x in r.answers)}  (${r.cost:.4f}, {r.calls} replies)", flush=True)
+    def done(job: Job, r) -> None:
+        run = int(job.name.rsplit("run", 1)[1])
+        print(f"  {job.case} run {run}: {r.stopped or ', '.join(x['verdict'] for x in r.answers)}  (${r.cost:.4f}, {r.calls} replies)", flush=True)
         # Costs go on the first number, so a case with two isn't counted twice
         found = r.answers or [{**n, "verdict": "unclear", "cause": "no_explanation", "to_person": r.stopped, "agent_verdict": None,
-                                 "agent_cause": None, "evidence": []} for n in q["numbers"]]
-        answers.extend({"case": q["case"], "run": run, **x, "cost_usd": r.cost if i == 0 else 0, "moved_up": False} for i, x in enumerate(found))
+                               "agent_cause": None, "evidence": []} for n in job.numbers]
+        answers.extend({"case": job.case, "run": run, **x, "cost_usd": r.cost if i == 0 else 0, "moved_up": False} for i, x in enumerate(found))
 
-    jobs = [(run, q) for run in range(1, a.runs + 1) for q in questions]
-    error = None
-    try:
-        with ThreadPoolExecutor(settings.PARALLEL) as pool:
-            list(pool.map(ask, jobs))
-    except Exception as e:  # such as no key. What was answered before it is still saved
-        error = f"{type(e).__name__}: {str(e)[:300]}"
+    error = review(anthropic.Anthropic(max_retries=4), jobs, budget, notices, out, done)
+    if error:  # what was answered before it is still saved
         print(f"STOPPED: {error}", file=sys.stderr)
     out.mkdir(parents=True, exist_ok=True)
     settings_used = {"model": settings.MODEL, "effort": settings.EFFORT, "notices": notices, "half": a.half, "cases": len(questions),

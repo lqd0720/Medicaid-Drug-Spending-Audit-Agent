@@ -4,4 +4,4 @@ sources:
     description: Files as downloaded, every version, all columns as text.
     tables: [{name: sdud}, {name: nadac}, {name: enrollment}, {name: drug_products}, {name: drug_list}]
   - name: ops
-    tables: [{name: file_versions}]
+    tables: [{name: file_versions}, {name: decisions}]

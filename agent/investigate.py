@@ -5,6 +5,7 @@ Whatever goes wrong (a refusal, a cut-off reply, a limit, no answer), the number
 import copy
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -12,7 +13,7 @@ import anthropic
 
 from . import packet, settings
 from .causes import ALL_CAUSES, CAUSES, VERDICTS
-from .checks import approval_problem, evidence_problems, form_problems
+from .checks import approval_problem, evidence_problems, form_problems, official
 from .data import BadQuery
 
 
@@ -106,6 +107,7 @@ class Result:
     case: str
     answers: list[dict]
     stopped: str | None  # why there is no usable answer
+    try_again: bool = False  # it stopped for a reason that has nothing to do with the case
     cost: float = 0.0
     calls: int = 0
     log: list = field(default_factory=list)
@@ -145,7 +147,10 @@ def decide(con, case: packet.Case, findings: list[dict]) -> list[dict]:
         out.append({"drug": n.drug, "quarter": n.quarter,
                     "verdict": "unclear" if why else f["verdict"], "cause": "no_explanation" if why else f["cause"], "to_person": why,
                     "agent_verdict": f["verdict"], "agent_cause": f["cause"], "explanation": f["explanation"], "other_drug": f["other_drug"],
-                    "evidence": [{k: e[k] for k in ("sql", "value", "shows")} for e in f["evidence"] if "sql" in e], "notices": f.get("notices", [])})
+                    "official": official(con, n, f), "notices": f.get("notices", []),
+                    # A table of the agent's own has a title in its own words, so only the code's titles are kept
+                    "evidence": [{"table": case.tables[e["table"]].title if e["table"].startswith("T") else "a query of the agent's own",
+                                  **{k: e[k] for k in ("row", "column", "value", "shows", "sql")}} for e in f["evidence"] if "sql" in e]})
     return out
 
 
@@ -164,7 +169,7 @@ def investigate(client, con, case_id: str, numbers: list[dict], budget: Budget, 
         elif size > settings.MAX_PROMPT - 4 * settings.MAX_RESULT:  # room for a few more results
             result.stopped = "the case grew too long"
         elif not budget.reserve(highest):
-            result.stopped = "the run reached its spending limit"
+            result.stopped, result.try_again = "the run reached its spending limit", True
         if result.stopped:
             return result
         spent = 0.0
@@ -175,6 +180,7 @@ def investigate(client, con, case_id: str, numbers: list[dict], budget: Budget, 
                 cache_control={"type": "ephemeral"}, tools=tools(notices), messages=messages)
             spent = cost(settings.MODEL, reply.usage)
         except (anthropic.RateLimitError, anthropic.APIConnectionError, anthropic.InternalServerError) as e:
+            result.try_again = True
             result.stopped = f"the service was unavailable ({type(e).__name__})"  # after the library's own retries
             return result  # anything else, such as a bad key, stops the whole run
         finally:
@@ -219,3 +225,49 @@ def investigate(client, con, case_id: str, numbers: list[dict], budget: Budget, 
 def save(result: Result, folder: Path, name: str) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{name}.json").write_text(json.dumps(result.__dict__, indent=1, default=str))
+
+
+@dataclass
+class Job:
+    name: str  # for the saved file; never sent
+    con: object
+    case: str
+    numbers: list[dict]
+
+
+def review(client, jobs: list[Job], budget: Budget, notices: bool, folder: Path, done) -> str | None:
+    """Run many cases side by side and call done(job, result) after each. Returns the error that stopped the run, if any."""
+    lock = threading.Lock()
+
+    def one(job: Job) -> None:
+        if budget.limit == 0:
+            return  # the run was stopped: leave the case out instead of recording an answer it never gave
+        try:
+            result = investigate(client, job.con, job.case, job.numbers, budget, notices)
+            save(result, folder, job.name)
+            with lock:
+                done(job, result)
+        except Exception:
+            budget.stop()  # the cases still waiting must not go on spending
+            raise
+
+    try:
+        with ThreadPoolExecutor(settings.PARALLEL) as pool:
+            list(pool.map(one, jobs))
+    except Exception as e:  # such as no key
+        return f"{type(e).__name__}: {str(e)[:300]}"
+    return None
+
+
+# For a dry run only: digits make short tokens. Replies per case, and tokens per reply with thinking
+CHARS_PER_TOKEN, REPLIES, REPLY_TOKENS = 2.5, 4, 1500
+
+
+def estimate(jobs: list[Job], notices: bool) -> float:
+    """Rough dollars for these cases. Each prompt is written to the cache once and read back on every reply."""
+    _, written, read, out = settings.PRICES[settings.MODEL]
+    shared, grown, total = len(system(notices)) + len(json.dumps(tools(notices))), REPLIES * REPLY_TOKENS, 0.0
+    for job in jobs:
+        prompt = (shared + len(packet.text(packet.build(job.con, job.case, job.numbers, notices)))) / CHARS_PER_TOKEN
+        total += (prompt * written + (REPLIES - 1) * (prompt + grown) * read + grown * (written + out)) / 1e6
+    return total

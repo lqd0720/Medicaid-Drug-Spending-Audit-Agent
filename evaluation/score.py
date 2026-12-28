@@ -64,7 +64,7 @@ def read_held(root: Path, cases: list[Case]) -> dict:
     for case in cases:
         with duckdb.connect(str(root / case.copy / "audit.duckdb"), read_only=True) as con:
             for n in case.numbers:
-                share = con.execute("""select avg((status = 'held')::int) from number_status
+                share = con.execute("""select avg((flags > 0)::int) from number_status
                     where state = 'IL' and quarter = $q and spend is not null and ($d is null or drug = $d)""",
                     {"q": n.quarter, "d": n.drug}).fetchone()[0]
                 held[case.copy, n.drug, n.quarter] = (share or 0) > 0.9

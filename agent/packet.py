@@ -84,12 +84,12 @@ def history(con, case: Case, drug: str, ids: tuple[str, ...]) -> None:
         from illinois_rows where drug = {quote(drug)} and file_version = 'current' group by quarter order by quarter""", ids)
 
 
-def codes(con, case: Case, n: Number) -> None:
-    before, after = shift(n.quarter, -1), shift(n.quarter, 1)
+def codes(con, case: Case, n: Number, back: int = 1) -> None:
+    before, after = shift(n.quarter, -back), shift(n.quarter, 1)
     def cell(value: str, q: str) -> str:
         # The words matter: a hidden row exists but its values are secret; "no row" means it isn't in the file
         there, seen = f"filter (where quarter = '{q}')", f"filter (where quarter = '{q}' and status = 'reported')"
-        return (f"case when count(*) {there} = 0 then 'no row' when count(*) {seen} = 0 then 'hidden' "
+        return (f"case when count(*) {there} = 0 then 'no row' when count(*) {seen} = 0 then max(status) {there} "
                 f"else ({value.format(seen=seen)})::varchar end")
     rx, dollars, price = "sum(prescriptions) {seen}", "round(sum(spend) {seen} / 1000, 1)", "round(max(price_per_unit) {seen}, 4)"
     add(con, case, f"The rows behind {n.id} ({n.drug}, {n.quarter}), largest first: one drug code and payment type each. "
@@ -111,12 +111,12 @@ def codes(con, case: Case, n: Number) -> None:
         group by place, drug_code, payment_type order by place""", (n.id,))
 
 
-def others(con, case: Case, n: Number) -> None:
-    before = shift(n.quarter, -1)
+def others(con, case: Case, n: Number, back: int = 1) -> None:
+    before = shift(n.quarter, -back)
     add(con, case, f"Drugs of the same type as {n.drug} in Illinois, {before} to {n.quarter}, largest moves first", f"""
         select a.drug, b.prescriptions as prescriptions_before, a.prescriptions as prescriptions_now,
             a.prescriptions - b.prescriptions as change, round((a.spend - b.spend) / 1000, 1) as spend_change_thousands,
-            (select string_agg(distinct l.status, ', ') from drug_list l where l.drug = a.drug
+            (select string_agg(distinct l.status, ', ' order by l.status) from drug_list l where l.drug = a.drug
                 and l.is_current) as drug_list_status
         from drug_quarters a join drug_quarters b on b.state = a.state and b.drug = a.drug and b.quarter = '{before}'
         where a.state = '{STATE}' and a.quarter = '{n.quarter}' and a.drug <> {quote(n.drug)} and a.drug <> 'All other drugs'
@@ -242,6 +242,22 @@ def build(con, case_id: str, numbers: list[dict], with_notices: bool = True) -> 
     if with_notices:
         notices(con, case)
     return case
+
+
+def background(con, drug: str, quarter: str) -> str:
+    """For the insight agent: the same tables about a drug that moved over a year, without a question to answer."""
+    n = Number("n1", drug, quarter)
+    case = Case("", [n])
+    history(con, case, drug, ())
+    drug_list(con, case, drug, ())
+    codes(con, case, n, back=4)
+    others(con, case, n, back=4)
+    states(con, case, n)
+    # notice_links covers flagged numbers only, and this one may never have been flagged
+    add(con, case, f"Official notices that name {drug}, from {shift(quarter, -5)} to {quarter}", f"""
+        select doc_id, published, title from notices where contains(lower(title || ' ' || text), {quote(drug.lower())})
+            and year(published) || '-Q' || quarter(published) between '{shift(quarter, -5)}' and '{quarter}' order by published desc limit 5""")
+    return "\n\n".join(t.text() for t in case.tables.values() if t.rows)
 
 
 def text(case: Case) -> str:

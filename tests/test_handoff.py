@@ -1,0 +1,234 @@
+"""From the audit agent to the insight agent: what is saved, when it expires, and what may be passed on.
+
+A stand-in answers instead of the model, so no test costs money.
+"""
+import json
+import re
+import shutil
+from datetime import datetime
+
+import anthropic
+import duckdb
+import httpx2
+import pytest
+from conftest import Cms
+from test_agent import use
+from test_flags import OZEMPIC, WEGOVY, ZEPBOUND, pick, scale
+
+from agent import handoff, settings
+from agent import run as audit
+from agent.data import open_data
+from evaluation.build import copy_data
+from pipeline import documents
+from pipeline.load import connect
+from pipeline.run import run, run_dbt
+
+LAST = "2026-Q2"
+SECRET = 7654321.09  # a held number's spending
+GAP = 4321098.76     # another one, in the middle of the history of a drug whose background is passed on
+
+
+@pytest.fixture(scope="module")
+def made(tmp_path_factory):
+    """Illinois in the last quarter: Ozempic's spending is wrong, and Zepbound's price halved a year ago in every
+    state, which no check flags, but its number for 2025-Q4 is wrong. Wegovy fell the quarter before, when its coverage ended."""
+    cms = Cms(tmp_path_factory.mktemp("made"))
+    row = pick(cms.rows["sdud_2026"], "IL", "2", OZEMPIC)
+    row[12] = row[13] = f"{SECRET:.2f}"
+    for q in "12":
+        scale(pick(cms.rows["sdud_2026"], "IL", q, WEGOVY), volume=0.05)
+    for year, quarters in ((2025, "34"), (2026, "12")):
+        for row in cms.rows[f"sdud_{year}"]:
+            if row[2] == ZEPBOUND and row[7] in quarters:
+                scale(row, spend=0.5)
+        for row in cms.rows[f"nadac_{year}"]:
+            if row[1] == ZEPBOUND and (int(row[3][:2]) + 2) // 3 in map(int, quarters):
+                row[2] = str(float(row[2]) * 0.5)
+    row = pick(cms.rows["sdud_2025"], "IL", "4", ZEPBOUND)
+    row[12] = row[13] = f"{GAP:.2f}"
+    cms.publish()
+    run(cms.dir, download=False)
+    with duckdb.connect(str(cms.dir / "audit.duckdb")) as con:
+        documents.create_tables(con)
+        documents.save(con, cms.dir, {"state": "IL", "title": "Pharmacy update", "url": "https://illinois.gov/a", "body": b"<p>",
+                                      "pages": ["Wegovy is no longer covered for weight loss from January 1, 2026."],
+                                      "published": datetime(2025, 12, 15).date()}, datetime.now())
+        documents.match_flags(con)
+    return cms
+
+
+@pytest.fixture
+def cms(made, tmp_path):
+    """A fresh copy for each test, so that one test's decisions don't reach another."""
+    copy = Cms(tmp_path)
+    copy.rows = {name: [list(r) for r in rows] for name, rows in made.rows.items()}
+    shutil.copytree(made.dir, tmp_path, dirs_exist_ok=True)
+    return copy
+
+
+def figure(row, column, value):
+    return {"table": "T1", "row": row, "column": column, "value": value, "shows": f"It was {SECRET}"}
+
+
+def says(prompt):
+    """What the stand-in decides. It quotes the held number wherever it can."""
+    asked = prompt.split("\n")[1]
+    shown = lambda q, c: next(line for line in prompt.split("## T1.")[1].split("\n") if line.startswith(q)).split(" | ")[
+        prompt.split("## T1.")[1].split("\n")[1].split(" | ").index(c)]
+    if "Wegovy" in asked:
+        doc = re.search(r"\n(\w{12}) \| 2025-12-15", prompt).group(1)
+        return {"verdict": "approve", "cause": "coverage_change", "notices": [{"doc_id": doc, "quote": "no longer covered for weight loss"}],
+                "evidence": [figure("2026-Q1", "spend_change_pct", "-95"), figure("2026-Q1", "price_change_pct", shown("2026-Q1", "price_change_pct"))]}
+    return {"verdict": "data error", "cause": "wrong_price", "notices": [],
+            "evidence": [figure(LAST, "spend_millions", "7.654"), figure(LAST, "typical_price_change_pct", "0")]}
+
+
+@pytest.fixture
+def model(monkeypatch):
+    """Replaces the paid service. model.asked counts the calls."""
+    class Model:
+        asked, status, decide = 0, 200, staticmethod(says)
+
+    def answer(request):
+        Model.asked += 1
+        if Model.status != 200:
+            return httpx2.Response(Model.status, json={"type": "error", "error": {"type": "x", "message": "x"}})
+        prompt = json.loads(request.content)["messages"][0]["content"]
+        found = {"number": "n1", "other_drug": "", "explanation": f"Spending was {SECRET}", **Model.decide(prompt)}
+        return httpx2.Response(200, json={
+            "id": "m", "type": "message", "role": "assistant", "model": settings.MODEL, "stop_reason": "tool_use", "stop_sequence": None,
+            "content": [use("submit_findings", findings=[found])], "usage": {"input_tokens": 1000, "output_tokens": 100}})
+
+    client = anthropic.Anthropic(api_key="test", max_retries=0, base_url="http://offline.test",
+                                 http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(answer)))
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **_: client)
+    return Model
+
+
+def status(cms, drug, quarter=LAST):
+    with duckdb.connect(str(cms.dir / "audit.duckdb"), read_only=True) as con:
+        return con.execute("select status, held_because, decided_by from number_status where state = 'IL' and drug = ? and quarter = ?", [drug, quarter]).fetchone()
+
+
+def person(cms, drug, quarter, verdict, cause):
+    with connect(cms.dir) as con:
+        con.execute("""insert into ops.decisions by name select 'person' as decided_by, now() - interval 1 day as decided_at, state, drug, quarter, fingerprint,
+            ? as verdict, ? as cause, '[]' as evidence, '[]' as notices from number_status where state = 'IL' and drug = ? and quarter = ?""", [verdict, cause, drug, quarter])
+    run_dbt(cms.dir, "number_status+")
+
+
+def test_the_handoff_passes_causes_and_never_a_held_value(cms, model):
+    db = cms.dir / "audit.duckdb"
+    with pytest.raises(handoff.NotReady, match="hasn't finished a review"):
+        handoff.build(db)
+    assert audit.run(cms.dir, 1.0) == 0
+    assert status(cms, "Wegovy", "2026-Q1") == ("approved", None, "agent")
+    assert status(cms, "Ozempic") == ("held", "data error", "agent")
+    h = handoff.build(db)
+    assert h["quarter"] == LAST
+    reason, = [r for r in h["reasons"] if r["drug"] == "Wegovy"]
+    assert (reason["cause"], reason["certainty"], reason["checks"]) == ("coverage_change", "backed by an official source", ["spend_change"])
+    assert {f["column"] for f in reason["figures"]} == {"spend_change_pct", "price_change_pct"}
+    assert reason["notices"][0]["url"] == "https://illinois.gov/a"
+    assert {"drug": "Ozempic", "quarter": LAST, "why": "data error: spending is wrong for the quantity"} in h["held"]
+    # Wegovy's fall is explained and Ozempic is held. Zepbound's yearly change is approved but unexplained: it gets the background
+    assert "Zepbound" in h["evidence"] and not {"Wegovy", "Ozempic"} & set(h["evidence"])
+    assert {"drug": "Zepbound", "quarter": "2025-Q4", "why": "waiting for a person to review"} in h["held"]
+    assert "possible explanation" in handoff.text(h)
+    # The held numbers, in every form the tables could show them, and the agent's own sentences, which quote one
+    sent = (json.dumps(h, default=str) + handoff.text(h)).replace(",", "")
+    assert not [v for v in ("7654321", "7654.3", "7.654", "7.7 million", "4321098", "4321.1", "4.321", "4.3 million", "Spending was", "It was") if v in sent]
+
+
+def test_a_figure_that_shows_a_held_number_is_left_out(cms, model):
+    model.decide = staticmethod(lambda prompt: says(prompt) | ({"evidence": [*says(prompt)["evidence"], figure(LAST, "spend_millions", re.search(
+        rf"\n{LAST} \| ([\d.]+)", prompt).group(1))]} if "Wegovy" in prompt.split("\n")[1] else {}))
+    assert audit.run(cms.dir, 1.0) == 0
+    person(cms, "Wegovy", LAST, "data error", "wrong_price")  # not flagged, so this changes nothing
+    assert len(handoff.build(cms.dir / "audit.duckdb")["reasons"][0]["figures"]) == 3
+    with connect(cms.dir) as con:  # now that quarter's number is held after all
+        con.execute("update number_status set status = 'held' where state = 'IL' and drug = 'Wegovy' and quarter = ?", [LAST])
+    assert len(handoff.build(cms.dir / "audit.duckdb")["reasons"][0]["figures"]) == 2
+
+
+def test_decisions_are_reused_until_the_number_changes(cms, model):
+    audit.run(cms.dir, 1.0)
+    asked = model.asked
+    run(cms.dir, download=False)
+    assert status(cms, "Wegovy", "2026-Q1")[0] == "approved"  # a pipeline run keeps decisions
+    with pytest.raises(handoff.NotReady, match="hasn't finished a review"):
+        handoff.build(cms.dir / "audit.duckdb")
+    assert audit.run(cms.dir, 1.0) == 0 and model.asked == asked  # nothing changed, so nothing is asked
+    handoff.build(cms.dir / "audit.duckdb")
+    scale(pick(cms.rows["sdud_2025"], "IL", "4", WEGOVY), volume=1.02)  # CMS revises the quarter before
+    cms.publish("sdud_2025")
+    run(cms.dir, download=False)
+    assert status(cms, "Wegovy", "2026-Q1") == ("held", "not reviewed", None)
+
+
+def test_a_person_beats_the_agent(cms, model):
+    person(cms, "Wegovy", "2026-Q1", "data error", "incomplete_drug")
+    with connect(cms.dir) as con:  # an approval by the agent, made later
+        con.execute("""insert into ops.decisions by name select 'agent' as decided_by, state, drug, quarter, fingerprint, 'approve' as verdict, 'use_change' as cause
+            from number_status where state = 'IL' and drug = 'Wegovy' and quarter = '2026-Q1'""")
+    run_dbt(cms.dir, "number_status+")
+    assert status(cms, "Wegovy", "2026-Q1") == ("held", "data error", "person")
+    person(cms, "Ozempic", LAST, "approve", "price_change")
+    assert status(cms, "Ozempic") == ("approved", None, "person")
+
+
+def test_a_wrong_earlier_quarter_is_held_even_without_a_flag(cms):
+    assert status(cms, "Wegovy", "2025-Q4") == ("approved", None, None)
+    person(cms, "Wegovy", "2026-Q1", "approve", "earlier_quarter_wrong")
+    assert status(cms, "Wegovy", "2026-Q1")[0] == "approved"
+    assert status(cms, "Wegovy", "2025-Q4") == ("held", "next quarter shows it was wrong", None)
+
+
+def test_one_drug_cannot_release_a_quarter_held_as_a_whole(cms):
+    for row in cms.rows["sdud_2026"]:
+        if row[1] == "IL" and row[7] == "2":
+            scale(row, volume=0.6)
+    cms.publish("sdud_2026")
+    run(cms.dir, download=False)
+    person(cms, "Zepbound", LAST, "approve", "use_change")
+    assert status(cms, "Zepbound")[:2] == ("held", "whole state")
+    with duckdb.connect(str(cms.dir / "audit.duckdb"), read_only=True) as con:
+        assert audit.newest_quarter(con) == "2026-Q1"
+        numbers = audit.to_review(con, "2026-Q1")
+    assert (numbers[0]["drug"], numbers[0]["quarter"]) == (None, LAST)  # one case, not one for each drug
+    assert all(n["quarter"] != LAST for n in numbers[1:])
+
+
+def test_failures_are_not_saved_as_decisions(cms, model):
+    model.status = 529
+    assert audit.run(cms.dir, 1.0) == 1
+    with pytest.raises(handoff.NotReady, match="hasn't finished a review"):
+        handoff.build(cms.dir / "audit.duckdb")
+    model.status, asked = 200, model.asked
+    assert audit.run(cms.dir, 0.001) == 0 and model.asked == asked  # no money for even one call
+    assert status(cms, "Ozempic")[1] == "not reviewed"
+    assert audit.run(cms.dir, 1.0) == 0 and status(cms, "Ozempic")[1] == "data error"
+
+
+def test_too_little_approved_stops_the_insight_agent(cms, model, monkeypatch):
+    audit.run(cms.dir, 1.0)
+    monkeypatch.setattr(settings, "MIN_APPROVED", 0.999)
+    with pytest.raises(handoff.NotReady, match="not enough is approved"):
+        handoff.build(cms.dir / "audit.duckdb")
+
+
+def test_the_test_copies_start_without_decisions(cms, tmp_path_factory):
+    person(cms, "Wegovy", "2026-Q1", "approve", "use_change")
+    target = tmp_path_factory.mktemp("copy") / "a"
+    copy_data(cms.dir, target)
+    with duckdb.connect(str(target / "audit.duckdb"), read_only=True) as con:
+        assert con.execute("select count(*) from ops.decisions").fetchone() == (0,)
+
+
+def test_a_change_from_a_held_quarter_is_blank_too(cms):
+    """An approved number and its change in percent are enough to work out the held number before it."""
+    person(cms, "Zepbound", "2026-Q1", "approve", "earlier_quarter_wrong")
+    shown = lambda **kind: open_data(cms.dir / "audit.duckdb", **kind).execute(
+        "select spend, spend_change_pct from drug_quarters where state = 'IL' and drug = 'Zepbound' and quarter = '2026-Q1'").fetchone()
+    assert shown()[1] is not None
+    assert shown(approved_only=True) == (shown()[0], None)

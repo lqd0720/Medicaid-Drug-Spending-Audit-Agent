@@ -17,14 +17,16 @@ from .health import HealthStop, check_files, check_loaded
 from .load import connect, load_version, rank_versions
 
 
-def run_dbt(data_dir: Path) -> None:
+def run_dbt(data_dir: Path, select: str | None = None) -> None:
+    """Build every table, or only the selected ones."""
     env = {**os.environ, "AUDIT_DB": str((data_dir / "audit.duckdb").resolve()),
            "DBT_SEND_ANONYMOUS_USAGE_STATS": "false"}
     dbt = Path(sys.executable).parent / "dbt"
     out = data_dir.resolve() / "dbt"
     result = subprocess.run(
         [str(dbt), "build", "--project-dir", str(ROOT / "dbt"), "--profiles-dir", str(ROOT / "dbt"),
-         "--vars", json.dumps({"focus_state": FOCUS_STATE}), "--target-path", str(out / "target"), "--log-path", str(out / "logs"), "--quiet"], env=env)
+         "--vars", json.dumps({"focus_state": FOCUS_STATE}), "--target-path", str(out / "target"), "--log-path", str(out / "logs"), "--quiet",
+         *(["--select", select] if select else [])], env=env)
     if result.returncode:
         raise RuntimeError("dbt build failed; see the messages above")
 
