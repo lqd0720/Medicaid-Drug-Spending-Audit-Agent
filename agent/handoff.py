@@ -2,7 +2,7 @@
 
 - Numbers released after a review: the cause, the figures behind it and any notice.
 - Numbers still held: the drug, the quarter and why. Never a value.
-- Large changes that no reviewed cause explains: the same evidence tables the audit agent uses.
+- Large changes that no reviewed cause accounts for: the same evidence tables the audit agent uses.
 
 Only facts code can look up are passed. The first agent's own sentences stay in the error report, because they
 may quote held figures. Every figure is looked up again in data where held numbers are blank; one that
@@ -20,7 +20,7 @@ from pipeline.config import FOCUS_STATE, ROOT
 
 from . import settings
 from .causes import ALL_CAUSES
-from .checks import same
+from .checks import dates, same
 from .data import BadQuery, open_data, query
 from .packet import background, shift
 from .run import top_changes, whole_quarters
@@ -42,6 +42,10 @@ def rows(con, sql: str, *given) -> list[dict]:
     cur = con.execute(sql, list(given))
     names = [c[0] for c in cur.description]
     return [{k: float(v) if isinstance(v, Decimal) else v for k, v in zip(names, r)} for r in cur.fetchall()]
+
+
+def error(x: dict) -> str:
+    return f"{'data error' if x['decided_by'] == 'person' else 'likely data error'}: {ALL_CAUSES[x['cause']]}"
 
 
 def ready(con) -> str:
@@ -71,13 +75,32 @@ def reason(con, masked, d: dict) -> dict:
                 figures.append({k: e[k] for k in ("table", "row", "column", "value")})
         except BadQuery:
             pass
+    # Only notices that name the drug and date from the right months; the agent may have cited others
     quotes = {n["doc_id"]: n["quote"] for n in json.loads(d["notices"])}
     notices = [n | {"quote": quotes[n["doc_id"]]} for n in rows(con, """select doc_id, title, published::varchar as published, url
-        from docs.documents where list_contains(?::varchar[], doc_id) order by published""", list(quotes))] if quotes else []
+        from docs.documents join docs.flag_documents f using (doc_id) where f.state = ? and f.drug = ? and f.quarter = ?
+            and list_contains(?::varchar[], doc_id) order by published""", FOCUS_STATE, d["drug"], d["quarter"], list(quotes))] if quotes else []
+    listed = rows(con, """select form, status, note, first_listed::varchar as since, url from drug_status
+        where drug = ? and not since_first_saved_list and first_listed between ? and ? order by first_listed, form""",
+        d["drug"], *dates(shift(d["quarter"], -1), d["quarter"])) if d["official"] else []
     return {"drug": d["drug"], "quarter": d["quarter"], "checks": d["checks"], "explains_spending": bool(SPENDING & set(d["checks"])),
-            "cause": d["cause"], "meaning": ALL_CAUSES[d["cause"]], "other_drug": d["other_drug"],
+            "cause": d["cause"], "meaning": ALL_CAUSES[d["cause"]], "other_drug": d["other_drug"] if d["cause"] == "switched_drug" else None,
             "certainty": "a person approved it" if d["decided_by"] == "person" else "backed by an official source" if d["official"] else "likely",
-            "figures": figures, "notices": notices}
+            "figures": figures, "notices": notices, "drug_list": listed}
+
+
+def accounted_for(con, moved: list[dict], reasons: list[dict], first: str) -> set[str]:
+    """Drugs whose reviewed causes account for at least half of the year's change, in the same direction."""
+    out = set()
+    for m in moved:
+        quarters = [r["quarter"] for r in reasons if r["drug"] == m["drug"] and r["explains_spending"] and r["quarter"] > first]
+        found, = con.execute("""select sum(n.spend - b.spend) from number_status n
+            join number_status b on b.state = n.state and b.drug = n.drug and b.quarter_start = n.quarter_start - interval 3 month
+            where n.state = ? and n.drug = ? and list_contains(?::varchar[], n.quarter) and n.status = 'approved' and b.status = 'approved'""",
+            [FOCUS_STATE, m["drug"], quarters]).fetchone()
+        if float(found or 0) / m["change_from_last_year"] >= 0.5:
+            out.add(m["drug"])
+    return out
 
 
 def build(db: Path) -> dict:
@@ -96,18 +119,18 @@ def build(db: Path) -> dict:
             order by s.quarter desc, s.spend desc, s.drug""", *scope)
         reasons = [reason(con, masked, d) for d in released]
         held = [{"drug": h["drug"], "quarter": h["quarter"],
-                 "why": WHY_HELD.get(h["held_because"]) or f"data error: {ALL_CAUSES[h['cause']]}"}
-                for h in rows(con, f"""select s.drug, s.quarter, s.held_because, s.cause from number_status s
+                 "why": WHY_HELD.get(h["held_because"]) or error(h)}
+                for h in rows(con, f"""select s.drug, s.quarter, s.held_because, s.cause, s.decided_by from number_status s
                     where s.status = 'held' and {in_scope} order by s.quarter desc, s.drug""", *scope)]
         for q, x in whole_quarters(con, quarter).items():
-            why = f"data error: {ALL_CAUSES[x['cause']]}" if x["verdict"] == "data error" else WHY_HELD["needs a person" if x["verdict"] else "not reviewed"]
+            why = error(x) if x["verdict"] == "data error" else WHY_HELD["needs a person" if x["verdict"] else "not reviewed"]
             held.insert(0, {"drug": None, "quarter": q, "why": why})
         change = """name as drug, spend, approved_share, change_from_last_quarter, change_from_last_quarter_pct, last_quarter_direction_is_clear,
             change_from_last_year, change_from_last_year_pct, last_year_direction_is_clear, typical_change_from_last_year_pct"""
         total, = rows(con, f"select {change} from dashboard_summary where level = 'state' and quarter = ?", quarter)
         moved = rows(con, f"""select {change} from dashboard_summary where level = 'drug' and quarter = ? and list_contains(?::varchar[], name)
-            and change_from_last_year is not null order by abs(change_from_last_year) desc""", quarter, top)
-    explained = {r["drug"] for r in reasons if r["explains_spending"] and r["quarter"] > first}
+            and change_from_last_year <> 0 order by abs(change_from_last_year) desc""", quarter, top)
+        explained = accounted_for(con, moved, reasons, first)
     return {"state": FOCUS_STATE, "quarter": quarter, "total": total, "changes": moved, "reasons": reasons, "held": held,
             "evidence": {m["drug"]: background(masked, m["drug"], quarter) for m in moved if m["drug"] not in explained}}
 
@@ -128,12 +151,13 @@ def text(h: dict) -> str:
         out += [f"- {r['drug']}, {r['quarter']} (flagged by {', '.join(r['checks'])}): {r['meaning']}" + (f"; other drug: {r['other_drug']}" if r["other_drug"] else "") + f". Certainty: {r['certainty']}",
                 *(f"  - {f['column']} = {f['value'] or 'blank'} for {f['row']} ({f['table'].split('. ')[0]})" for f in r["figures"]),
                 *([] if r["figures"] else ["  - Its figures rest on numbers that are held, so they aren't shown"]),
+                *(f"  - Drug list: {x['form']} {x['status']} since {x['since']}" + (f" ({x['note']})" if x["note"] else "") + f" {x['url']}" for x in r["drug_list"]),
                 *(f"  - Notice {n['doc_id']}, {n['published']}, {n['title']}: \"{n['quote']}\" {n['url']}" for n in r["notices"])]
     out += ["", "# Held back", "Don't guess their values or build a story on them. You may say that they are under review.",
             *(f"- {x['drug'] or 'Every drug'}, {x['quarter']}: {x['why']}" for x in h["held"])]
     if h["evidence"]:
-        out += ["", "# Background for large changes without a reviewed cause",
-                "No one has reviewed why these moved. Call any cause you find here a possible explanation. A blank figure, or the word held, is a number under review, not a zero."]
+        out += ["", "# Background for large changes that no reviewed cause accounts for",
+                "No one has reviewed why these moved over the year. Call any cause you find here a possible explanation. A blank figure, or the word held, is a number under review, not a zero."]
         out += [f"\n# {drug}\n{tables}" for drug, tables in h["evidence"].items()]
     return "\n".join(out)
 

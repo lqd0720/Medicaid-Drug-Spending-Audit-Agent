@@ -126,7 +126,9 @@ def others(con, case: Case, n: Number, back: int = 1) -> None:
     add(con, case, f"Drugs of any type whose spending moved by about the opposite amount of {n.drug} in {n.quarter}. "
         "A near-perfect match can mean one drug was filed under another. Only matches within 25% are listed", f"""
         with moves as (
-            select a.drug, a.spend - coalesce(b.spend, 0) as change, a.prescriptions - coalesce(b.prescriptions, 0) as rx
+            -- No row means the drug wasn't there: zero. A row with a blank value is hidden or held: unknown
+            select a.drug, a.spend - case when b.drug is null then 0 else b.spend end as change,
+                a.prescriptions - case when b.drug is null then 0 else b.prescriptions end as rx
             from drug_quarters a left join drug_quarters b on b.state = a.state and b.drug = a.drug and b.quarter = '{before}'
             where a.state = '{STATE}' and a.quarter = '{n.quarter}' and a.drug <> 'All other drugs')
         select m.drug, round(m.change / 1000, 1) as spend_change_thousands, round(t.change / 1000, 1) as this_drug_thousands,

@@ -212,13 +212,17 @@ def test_a_doubtful_approval_goes_to_a_person_with_the_agents_answer_kept(con, t
 
 def test_a_switch_must_look_like_patients_moving(folder):
     """The brand loses 800 prescriptions. What the other drug and the missing rows show decides the rest."""
-    def outcome(gained=300_000, other_type="Asthma", row_gone=False, states_now=40, cause="switched_drug"):
+    def outcome(gained=300_000, other_type="Asthma", row_gone=False, states_now=40, cause="switched_drug", other_before="shown"):
         con = open_data(folder / "audit.duckdb")
         for drug, kind, quarter, rx, spend, change in (
                 ("Brand", "Asthma", "2025-Q1", 1000, 1e6, 0), ("Brand", "Asthma", "2025-Q2", 200, 2e5, -80),
                 ("Generic", other_type, "2025-Q1", 100, 5e4, 0), ("Generic", other_type, "2025-Q2", 900, 5e4 + gained, 800)):
             con.execute("insert into drug_quarters by name select 'IL' as state, ? as drug, ? as drug_type, ? as quarter, ? as prescriptions, ? as spend, "
                         "? as prescriptions_change_pct", [drug, kind, quarter, rx, spend, change])
+        if other_before == "hidden":
+            con.execute("update drug_quarters set spend = null, prescriptions = null where drug = 'Generic' and quarter = '2025-Q1'")
+        if other_before == "no row":
+            con.execute("delete from drug_quarters where drug = 'Generic' and quarter = '2025-Q1'")
         for quarter, payment, spend in (("2025-Q1", "managed care", 8e5), ("2025-Q1", "fee-for-service", 2e5),
                                         ("2025-Q2", "managed care", 1e5), ("2025-Q2", "fee-for-service", 1e5)):
             if not (row_gone and (quarter, payment) == ("2025-Q2", "managed care")):
@@ -228,6 +232,8 @@ def test_a_switch_must_look_like_patients_moving(folder):
         return approve(con, {"drug": "Brand", "quarter": "2025-Q2"}, cause, other_drug="Generic")
 
     assert outcome() is None
+    assert outcome(other_before="no row") is None  # a generic that has just been launched
+    assert "hidden" in outcome(other_before="hidden")  # it may only have become visible
     assert "filing mistake" in outcome(gained=800_000)
     assert "same thing" in outcome(other_type="Migraine")
     for cause in CAUSES["approve"]:  # part of the data is missing, whatever the agent calls it

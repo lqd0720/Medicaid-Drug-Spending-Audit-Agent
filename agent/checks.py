@@ -175,15 +175,19 @@ def approval_problem(con, number: Number, finding: dict) -> str | None:
     elif cause == "switched_drug":
         other = facts(con, finding["other_drug"], q)
         other_before = facts(con, finding["other_drug"], shift(q, -1))
-        if not other or not other_before or finding["other_drug"] == drug:
+        if not other or finding["other_drug"] == drug:
             return "it doesn't name the other drug"
+        # No row means the drug wasn't sold yet: zero. A blank value is hidden: unknown
+        amount = lambda f, key: f[key] if f else 0
+        if None in [amount(f, key) for f in (now, before, other, other_before) for key in ("prescriptions", "spend")]:
+            return f"part of {drug} or {finding['other_drug']} is hidden, so the two can't be compared"
         if other["drug_type"] != now["drug_type"] or now["drug_type"].startswith("Not on"):
             return f"the drug list doesn't show that {finding['other_drug']} treats the same thing"
-        mine = (now["prescriptions"] or 0) - (before.get("prescriptions") or 0)
-        theirs = (other["prescriptions"] or 0) - (other_before["prescriptions"] or 0)
+        mine = now["prescriptions"] - amount(before, "prescriptions")
+        theirs = other["prescriptions"] - amount(other_before, "prescriptions")
         if mine * theirs >= 0 or abs(theirs) < 0.25 * abs(mine):
             return f"{finding['other_drug']} didn't move the other way by enough"
-        moved, gained = spend - (spend_before or 0), (other["spend"] or 0) - (other_before["spend"] or 0)
+        moved, gained = spend - amount(before, "spend"), other["spend"] - amount(other_before, "spend")
         if abs(moved + gained) <= 0.05 * abs(moved):
             return f"{finding['other_drug']} gained the same dollars, which points to a filing mistake"
     elif cause == "use_change":

@@ -17,7 +17,7 @@ from test_flags import OZEMPIC, WEGOVY, ZEPBOUND, pick, scale
 
 from agent import handoff, settings
 from agent import run as audit
-from agent.data import open_data
+from agent.data import VALUES, open_data
 from evaluation.build import copy_data
 from pipeline import documents
 from pipeline.load import connect
@@ -130,7 +130,7 @@ def test_the_handoff_passes_causes_and_never_a_held_value(cms, model):
     assert (reason["cause"], reason["certainty"], reason["checks"]) == ("coverage_change", "backed by an official source", ["spend_change"])
     assert {f["column"] for f in reason["figures"]} == {"spend_change_pct", "price_change_pct"}
     assert reason["notices"][0]["url"] == "https://illinois.gov/a"
-    assert {"drug": "Ozempic", "quarter": LAST, "why": "data error: spending is wrong for the quantity"} in h["held"]
+    assert {"drug": "Ozempic", "quarter": LAST, "why": "likely data error: spending is wrong for the quantity"} in h["held"]
     # Wegovy's fall is explained and Ozempic is held. Zepbound's yearly change is approved but unexplained: it gets the background
     assert "Zepbound" in h["evidence"] and not {"Wegovy", "Ozempic"} & set(h["evidence"])
     assert {"drug": "Zepbound", "quarter": "2025-Q4", "why": "waiting for a person to review"} in h["held"]
@@ -232,3 +232,39 @@ def test_a_change_from_a_held_quarter_is_blank_too(cms):
         "select spend, spend_change_pct from drug_quarters where state = 'IL' and drug = 'Zepbound' and quarter = '2026-Q1'").fetchone()
     assert shown()[1] is not None
     assert shown(approved_only=True) == (shown()[0], None)
+
+
+def test_every_held_illinois_number_is_blank_for_the_insight_agent(cms):
+    person(cms, "Zepbound", "2026-Q1", "approve", "earlier_quarter_wrong")
+    masked = open_data(cms.dir / "audit.duckdb", approved_only=True)
+    with duckdb.connect(str(cms.dir / "audit.duckdb"), read_only=True) as con:
+        held = con.execute("select drug, quarter from number_status where state = 'IL' and status = 'held'").fetchall()
+    assert len(held) >= 3
+    for drug, quarter in held:
+        for table, columns, where in (("drug_quarters", VALUES, "state = 'IL' and"), ("illinois_rows", ("units", "prescriptions", "spend", "price_per_unit"), "")):
+            shown, = masked.execute(f"select count(coalesce({', '.join(f'{c}::varchar' for c in columns)})) from {table} where {where} drug = ? and quarter = ?", [drug, quarter]).fetchone()
+            assert shown == 0, (table, drug, quarter)
+
+
+def test_a_small_cause_does_not_hide_a_larger_change(cms):
+    """Wegovy fell 95% in 2026-Q1. A cause for a small rise elsewhere in the year must not stand in for it."""
+    with connect(cms.dir) as con:
+        moved = [{"drug": "Wegovy", "change_from_last_year": con.execute("select (spend - spend_last_year)::double from metrics_state_drug_quarter where state = 'IL' and drug = 'Wegovy' and quarter = ?", [LAST]).fetchone()[0]}]
+        con.execute("update number_status set status = 'approved' where state = 'IL' and drug = 'Wegovy'")
+        reason = lambda q: [{"drug": "Wegovy", "quarter": q, "explains_spending": True}]
+        assert handoff.accounted_for(con, moved, reason("2026-Q1"), "2025-Q2") == {"Wegovy"}
+        assert handoff.accounted_for(con, moved, reason("2025-Q3"), "2025-Q2") == set()  # that quarter hardly moved
+        con.execute("update number_status set status = 'held' where state = 'IL' and drug = 'Wegovy' and quarter = '2025-Q4'")
+        assert handoff.accounted_for(con, moved, reason("2026-Q1"), "2025-Q2") == set()  # measured from a held number
+
+
+def test_an_official_source_always_comes_along(cms):
+    released = {"drug": "Wegovy", "quarter": "2026-Q1", "checks": ["spend_change"], "cause": "coverage_change", "other_drug": "Ozempic",
+                "decided_by": "agent", "official": True, "evidence": "[]", "notices": json.dumps([{"doc_id": "other", "quote": "x"}])}
+    with connect(cms.dir) as con:
+        con.execute("drop table if exists drug_status")
+        con.execute("""create table drug_status as select 'Wegovy' as drug, 'SOPN' as form, 'not preferred' as status, null::varchar as note,
+            unnest([date '2026-01-01', date '2025-04-01']) as first_listed, false as since_first_saved_list, 'https://illinois.gov/list' as url""")
+        r = handoff.reason(con, None, released)
+    assert [(x["since"], x["url"]) for x in r["drug_list"]] == [("2026-01-01", "https://illinois.gov/list")]
+    assert r["other_drug"] is None and r["notices"] == []  # neither belongs to this cause and drug

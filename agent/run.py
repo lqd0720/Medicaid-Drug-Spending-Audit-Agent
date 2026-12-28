@@ -36,9 +36,9 @@ def whole_quarters(con, after: str) -> dict[str, dict]:
     for q, in con.execute("select distinct quarter from number_status where state = ? and quarter > ? and held_because = 'whole state' order by 1",
                           [FOCUS_STATE, after]).fetchall():
         mark, = con.execute(WHOLE_STATE, [FOCUS_STATE, q]).fetchone()
-        found = con.execute("""select verdict, cause from ops.decisions where state = ? and drug is null and quarter = ? and fingerprint = ?
+        found = con.execute("""select verdict, cause, decided_by from ops.decisions where state = ? and drug is null and quarter = ? and fingerprint = ?
             order by decided_by = 'person' desc, decided_at desc limit 1""", [FOCUS_STATE, q, mark]).fetchone()
-        out[q] = {"fingerprint": mark, "verdict": found and found[0], "cause": found and found[1]}
+        out[q] = {"fingerprint": mark, "verdict": found and found[0], "cause": found and found[1], "decided_by": found and found[2]}
     return out
 
 

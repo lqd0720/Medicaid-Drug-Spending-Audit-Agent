@@ -131,9 +131,9 @@ The two agents run one after the other. Between them, plain code (`agent/handoff
 
 | Numbers | What the insight agent gets |
 |---|---|
-| Released after a review | The cause, the figures behind it, any notice, and how certain it is: "backed by an official source" only if a notice or the drug list supports it, otherwise "likely" |
+| Released after a review | The cause, the figures behind it, any notice or drug list entry, and how certain it is: "backed by an official source" only if a notice or the drug list supports it, otherwise "likely" |
 | Still held | The drug, the quarter and why. Never a value |
-| The 5 largest yearly rises and falls, when no reviewed cause explains them | The same kind of evidence tables the audit agent uses, compared with a year ago, plus notices that name the drug. Any cause found there is a "possible explanation" |
+| The 5 largest yearly rises and falls, unless reviewed causes account for at least half of the change | The same kind of evidence tables the audit agent uses, compared with a year ago, plus notices that name the drug. Any cause found there is a "possible explanation" |
 
 - **Only facts code can look up are passed.** The audit agent's own sentences stay in the error report, because they may quote held figures.
 - **Every figure is looked up again** in the copy where held numbers are blank. One that no longer matches is left out. Changes measured from a held quarter are blank too, because they would give the held number away.
