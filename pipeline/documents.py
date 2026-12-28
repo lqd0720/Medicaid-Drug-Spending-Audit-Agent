@@ -1,7 +1,9 @@
 """Step 7: collect official notices that may explain the flags.
 
-sources.json lists one official notice page per state. Each run reads those pages,
+sources.json lists each state's official notice pages. Each run reads those pages,
 opens the new notices and keeps the ones about GLP-1 drugs. Nothing is picked by hand.
+Pages marked "reference" hold drug lists. They can be searched, but they name every drug,
+so they are never counted as an explanation for a flag.
 Only .gov sites are used, robots.txt is respected, and a site that refuses scripts
 is reported, never worked around.
 """
@@ -194,6 +196,7 @@ def create_tables(con) -> None:
     con.execute("""create table if not exists docs.documents (
         doc_id varchar primary key, state varchar, title varchar, url varchar, published date,
         path varchar, text_sha256 varchar, fetched_at timestamptz, is_current boolean)""")
+    con.execute("alter table docs.documents add column if not exists is_reference boolean default false")
     con.execute("create table if not exists docs.pages (doc_id varchar, page integer, text varchar)")
     con.execute("""create table if not exists docs.links (
         url varchar primary key, state varchar, title varchar, published date,
@@ -202,7 +205,14 @@ def create_tables(con) -> None:
         url varchar primary key, state varchar, status varchar, detail varchar, checked_at timestamptz)""")
 
 
-def save(con, data_dir: Path, item: dict, now: datetime) -> str:
+def is_reference(url: str, sources: dict) -> bool:
+    """Did this document come from a list page marked as reference?"""
+    at = urlsplit(url)
+    return any(s.get("reference") and at.netloc == urlsplit(s["url"]).netloc and re.search(s["link"], at.path)
+               for s in sources["watch"])
+
+
+def save(con, data_dir: Path, item: dict, now: datetime, reference: bool = False) -> str:
     """Store one document if it is about GLP-1 drugs. Returns what happened."""
     text = "\n".join(item["pages"])
     if not RELEVANT.search(f"{item['title']}\n{text}"):
@@ -221,9 +231,9 @@ def save(con, data_dir: Path, item: dict, now: datetime) -> str:
     published = item.get("published") or find_date(item["pages"][0][:1500])
     con.execute("begin")
     con.execute("update docs.documents set is_current = false where url = ?", [item["url"]])
-    con.execute("insert into docs.documents values (?, ?, ?, ?, ?, ?, ?, ?, true)",
+    con.execute("insert into docs.documents values (?, ?, ?, ?, ?, ?, ?, ?, true, ?)",
                 [doc_id, item["state"], item["title"], item["url"], published,
-                 str(file.relative_to(data_dir)), sha, now])
+                 str(file.relative_to(data_dir)), sha, now, reference])
     con.executemany("insert into docs.pages values (?, ?, ?)",
                     [[doc_id, i, t] for i, t in enumerate(item["pages"], 1)])
     con.execute("commit")
@@ -241,7 +251,7 @@ def match_flags(con) -> None:
         texts as (
             select d.*, string_agg(p.text, ' ' order by p.page) as body
             from docs.documents d join docs.pages p using (doc_id)
-            where d.is_current group by all
+            where d.is_current and not d.is_reference group by all
         ),
         scored as (
             select f.state, f.drug, f.quarter_start, f.quarter, t.doc_id,
@@ -277,14 +287,14 @@ def search_documents(con, words: list[str], state: str | None = None,
                 list_sum(list_transform(?::varchar[], lambda w:
                     least(5, len(string_split(lower(p.text), lower(w))) - 1))) as mentions
             from docs.pages p)
-        select d.doc_id, d.state, d.title, d.published, d.url, h.page, h.text
+        select d.doc_id, d.state, d.title, d.published, d.url, h.page, h.text, d.is_reference
         from hits h join docs.documents d using (doc_id)
         where d.is_current and h.matched > 0
             and (?::varchar is null or d.state = ?)
             and (?::date is null or d.published >= ?) and (?::date is null or d.published <= ?)
         order by h.matched desc, h.mentions desc, d.published desc, h.page limit ?""",
         [words, words, state, state, start, start, end, end, limit]).fetchall()
-    keys = ("doc_id", "state", "title", "published", "url", "page", "text")
+    keys = ("doc_id", "state", "title", "published", "url", "page", "text", "is_reference")
     return [dict(zip(keys, r)) for r in rows]
 
 
@@ -321,7 +331,7 @@ def collect(con, data_dir: Path, sources: dict | None = None, suffix: str = ".go
                     continue
                 status = "failed" if "error" in item else "skipped"
                 if "pages" in item:
-                    outcome = save(con, data_dir, item, now)
+                    outcome = save(con, data_dir, item, now, is_reference(item["url"], sources))
                     saved += outcome == "saved"
                     status = "not relevant" if outcome == "not relevant" else "saved"
                 con.execute("insert or replace into docs.links values (?, ?, ?, ?, ?, ?, ?)",

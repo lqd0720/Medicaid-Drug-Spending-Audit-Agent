@@ -56,7 +56,11 @@ def test_planted_problems(results):
     assert causes(con, "CO", "2026-Q1") == {("Wegovy injection", "spend_change"): "real change"}
     assert causes(con, "CO", "2026-Q2") == {}
 
-    assert causes(con, "AL", "2026-Q2") == {("Zepbound", "spend_change"): "data error"}
+    # Alabama lost most of its rows, so its total fell too and all its numbers are held.
+    al = causes(con, "AL", "2026-Q2")
+    assert al.pop(("Zepbound", "spend_change")) == "data error"
+    assert {d for d, _ in al} == {"Ozempic injection", "Wegovy injection", "Zepbound"}
+    assert {c for _, c in al} == {"state_prescriptions"}
     assert causes(con, "CT", "2024-Q2") == {("Wegovy injection", "revision"): "data error"}
 
     # Hidden is unknown, not zero: flagged as hidden, never as a fall in spending.
@@ -74,3 +78,22 @@ def test_planted_problems(results):
     assert con.execute("select count(*) from number_status where state = 'XX'").fetchone() == (0,)
     # Only the current version is counted.
     assert con.execute("select max(recency) from ops.file_versions where dataset = 'sdud_2024'").fetchone() == (2,)
+
+
+def test_state_total_that_moves_holds_the_whole_state(cms):
+    """Every row arrives, but the amounts inside them are off. No single number looks odd."""
+    for row in cms.rows["sdud_2026"]:
+        if row[7] == "2" and row[1] in ("FL", "GA", "ID"):
+            scale(row, volume={"FL": 0.7, "GA": 1.2, "ID": 0.88}[row[1]])
+    hidden = pick(cms.rows["sdud_2026"], "FL", "2", OZEMPIC)
+    hidden[8], hidden[10:] = "true", [""] * 5
+    cms.publish()
+    run(cms.dir, download=False)
+    with duckdb.connect(str(cms.dir / "audit.duckdb"), read_only=True) as con:
+        assert set(con.execute("select distinct state, quarter, check_name from flags").fetchall()) == {
+            ("FL", "2026-Q2", "state_prescriptions"), ("GA", "2026-Q2", "state_prescriptions"),
+            ("FL", "2026-Q2", "hidden_rows")}
+        assert set(causes(con, "FL", "2026-Q2").values()) == {"data error", "unclear"}
+        assert set(causes(con, "GA", "2026-Q2").values()) == {"unclear"}
+        held = con.execute("select state, count(*) from number_status where status = 'held' group by 1 order by 1").fetchall()
+        assert held == [("FL", 3), ("GA", 3)]

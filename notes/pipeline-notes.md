@@ -16,11 +16,14 @@ What we learned about the data while building the pipeline. The general notes ar
 
 **The enrollment file lists every month twice**, an early figure (`P`) and an updated one (`U`). The updated one is used when it exists. Puerto Rico is not in the file, so its per-person metric is blank. So is the national total's, because dividing it by a sum without Puerto Rico would be misleading.
 
+**A state's total usually moves only a few percent a quarter.** Prescriptions for all drugs rose or fell more than 15% in 43 of 468 state-quarters. A big move often reverses the next quarter. The checks hold every number in such a quarter, because the rows can all be there while the amounts inside them are incomplete.
+
 ## State websites
 
 Checked 2026-12-28.
 
 - **Ten states have a notice list a script can read:** DE, GA, IL, KY, MD, MS, NC, NV, OK and SC. Only NC, NV and MS had notices that mention GLP-1 drugs. Mississippi's list goes back only to October 2026.
+- **Illinois also publishes its Preferred Drug List**, with an archive. The library keeps each version since March 2025. A list says whether each drug is preferred, not preferred or needs approval first. It is dated by when it takes effect, and stays in force until the next one.
 - **Arizona, California, Hawaii and Pennsylvania** build their pages with JavaScript, so a script sees no list.
 - **Colorado, Louisiana, Maine, Massachusetts, Minnesota and New York** refuse scripts. Minnesota let the script in once, then sent it to a bot check.
 - **No federal page covers every state.** Medicaid.gov lists state plan changes but refuses scripts. The FDA drug shortage list and the Federal Register are open to scripts; neither covers state coverage decisions, and neither is used.
@@ -38,6 +41,9 @@ Checked 2026-12-28.
 
 ## Known oddities to investigate (not for the agent)
 
+- **Illinois, Q2 2026:** prescriptions for all drugs fell 29% (5.47 to 3.87 million). Managed care fell 31%, but prescriptions paid directly by the state and enrollment fell only 2%. Every row type is there and the fall is similar across drugs. Likely missing managed care data; not confirmed.
+- **Other states, Q2 2026:** the same kind of all-drug fall in NJ (44%), ME (36%), PA (33%), KS (32%), NV, KY, OH, MN, CA, IA and IN (15 to 18%). Late reporting is one possible cause.
+- **Illinois, Trulicity and Ozempic:** Illinois uses about four times the typical state's Trulicity per person and a sixth of its Ozempic injections (Q1 2026). This fits its drug lists: in every version since March 2025, Trulicity is preferred and Ozempic injections are not.
 - **Minnesota, Q2 2024:** fee-for-service rows fell to 19% of the state's median. Likely missing data; not confirmed.
 - **Delaware, Wegovy, every quarter:** price is 2 to 7% of the national average cost. Cause unknown.
 - **Puerto Rico, Q1 2026:** Zepbound rows disappear completely after $9.9 million of weight-loss GLP-1 spending the quarter before. Cause unknown.

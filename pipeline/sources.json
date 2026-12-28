@@ -10,6 +10,8 @@
     {"state": "DE", "url": "https://dhss.delaware.gov/dmma/home/public-information-bulletins/", "link": "\\.pdf$"},
     {"state": "GA", "url": "https://dch.georgia.gov/meetings-notices/public-notices", "link": "^/document/"},
     {"state": "KY", "url": "https://www.chfs.ky.gov/agencies/dms/Pages/publicnotices.aspx", "link": "\\.pdf$"},
-    {"state": "IL", "url": "https://hfs.illinois.gov/info/legal/publicnotices.html", "link": "/publicnotices/"}
+    {"state": "IL", "url": "https://hfs.illinois.gov/info/legal/publicnotices.html", "link": "/publicnotices/"},
+    {"state": "IL", "url": "https://hfs.illinois.gov/medicalproviders/pharmacy/preferred.html", "link": "(?i)pdl[^/]*\\.pdf$", "reference": true},
+    {"state": "IL", "url": "https://hfs.illinois.gov/medicalproviders/pharmacy/preferred/archivedpdl.html", "link": "(?i)pdl[^/]*\\.pdf$", "reference": true}
   ]
 }

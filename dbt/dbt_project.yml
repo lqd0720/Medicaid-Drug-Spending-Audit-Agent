@@ -22,4 +22,5 @@ vars:
   hidden_share_change: 0.3   # share of hidden rows rose 30 points
   revision_change: 0.1       # CMS revised the number by more than 10%
   min_spend: 100000          # ignore smaller numbers in the ratio checks
+  state_rx_change: 0.15      # a state's prescriptions (all drugs) rose or fell more than 15%
   state_rows_drop: 0.2       # a state's rows (all drugs) fell more than 20%

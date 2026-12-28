@@ -126,6 +126,18 @@ def test_date_beside_the_link(con, tmp_path, site):
     assert con.execute("select count(*) from docs.links where url like '%/b'").fetchone() == (0,)
 
 
+def test_drug_lists_are_searchable_but_never_explain_a_flag(con, tmp_path, site):
+    root, pages, _ = site
+    pages["/lists"] = 200, '<main><a href="/files/PDL10012025.html">Preferred Drug List - 10/01/2025</a></main>'
+    pages["/files/PDL10012025.html"] = 200, page("Preferred Drug List", "GLP-1: Trulicity PREFERRED, Wegovy NON_PREFERRED.")
+    sources = {"since": "2025-01-01", "watch": [
+        {"state": "NC", "url": root + "/lists", "link": r"(?i)pdl[^/]*\.html$", "reference": True}]}
+    assert documents.collect(con, tmp_path, sources, suffix="127.0.0.1", delay=0) == {"saved": 1, "total": 1}
+    assert con.execute("select count(*) from docs.flag_documents").fetchone() == (0,)
+    hit = documents.search_documents(con, ["Trulicity", "preferred"], state="NC")[0]
+    assert hit["is_reference"] and hit["published"] == date(2025, 10, 1)
+
+
 def test_unofficial_site_is_rejected(con, tmp_path):
     sources = {"since": "2025-01-01", "watch": [{"state": "NC", "url": "https://example.com/news", "link": "."}]}
     with pytest.raises(ValueError, match="not an official"):

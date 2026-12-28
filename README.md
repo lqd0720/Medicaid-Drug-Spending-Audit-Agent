@@ -35,9 +35,9 @@ flowchart TD
 1. **Load:** a run starts when a new or revised file arrives. Every version is kept, and files are joined by drug code.
 2. **Health check:** confirm that every file arrived with the right columns.
 3. **Metrics:** build the metrics in dbt.
-4. **SQL checks:** flag odd numbers. Flagged numbers are held immediately.
+4. **SQL checks:** flag odd numbers. Flagged numbers are held immediately. If a state's prescriptions for all drugs rise or fall more than 15% in a quarter, all of its numbers for that quarter are held.
 5. **Collect documents:** code checks official sites for new notices, saves the relevant ones and matches them to the flags. See [Document library](#document-library).
-6. **Audit agent:** starts only when the pipeline has completed. Code groups related flags into cases and gathers the basic evidence. The agent investigates each case with SQL and the document library. Every flagged number gets its own result: real change (approved), data error or unclear.
+6. **Audit agent:** starts only when the pipeline has completed. Code groups related flags into cases and gathers the basic evidence. The agent investigates each case with SQL first, then the document library, and searches online only as a last resort. Every flagged number gets its own result: real change (approved), data error or unclear.
 7. **Insight agent:** tells the story behind the approved numbers, cites its sources and recommends next steps.
 
 **The gate:** approval is per number, so one bad state doesn't block the rest. Numbers with no flags are approved automatically. The insight agent can read only the table of approved numbers. If the pipeline fails, neither agent starts.
@@ -99,6 +99,11 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 - Every result needs evidence that code can check. If it is missing, the case becomes unclear.
 - It doesn't see the cause suggested by the simple rules, or the list of known oddities in the notes.
 - An approval expires if CMS changes the number.
+- It looks for a cause in a fixed order, enforced by code:
+  1. **The data.** If the numbers show an error, it stops there.
+  2. **Saved notices** in the document library, which cost nothing to search.
+  3. **Online search**, only if the case would otherwise be unclear and the missing piece is a policy or event. Official sites only, at most two searches per case. Pages it uses are saved to the library and reused.
+- A web page can't get a number approved by itself. The data has to agree.
 - Each case and each run has a spending limit.
 
 ### Models
@@ -126,13 +131,14 @@ Checked on December 27, 2026:
 | [Medicaid Drug Rebate Program products](https://data.medicaid.gov) (CMS) | Quarterly snapshots, Q3 2014 to Q3 2026 | Drug names, brand or generic, market and end dates |
 | [Medicaid and CHIP enrollment](https://data.medicaid.gov) (CMS) | Monthly, 2013 to August 2026; no Puerto Rico | Telling lower use from fewer people enrolled |
 | Official state notices | Ten states watched automatically, from January 2025 | Document library |
+| [Illinois Preferred Drug Lists](https://hfs.illinois.gov/medicalproviders/pharmacy/preferred.html) | Every version since March 2025 | Which drugs Illinois prefers, and when that changed |
 | News articles | Optional, later | Background for the document library |
 
 Each spending row is one state, drug code, quarter and payment type (fee-for-service or managed care). The data covers the 50 states, DC and Puerto Rico; state code `XX` is the national total, not a state.
 
 **How news is used:** news can suggest a cause and add background, but it can't get a number approved on its own. That takes the data or an official source. Each article is stored with its publication date, and the date must fit the quarter being explained.
 
-**Starting scope:** GLP-1 drugs in all states.
+**Scope:** GLP-1 drugs. The dashboard focuses on **Illinois**, with all other states as the comparison. All states track Illinois more closely than its neighbors do: the average gap in quarterly GLP-1 prescription changes is 2.8 points, against 4.2 for neighboring states. Notices are used to explain Illinois; the other states supply numbers.
 
 ### Document library
 
@@ -142,7 +148,7 @@ This is the retrieval (RAG) part of the project. Code fills the library before t
 2. **Check:** it keeps a notice only if the text is about GLP-1 drugs or weight-loss coverage.
 3. **Store:** the file is saved, and its text goes into DuckDB page by page with the state, date and link. If a notice's text changes, both versions are kept.
 4. **Match:** each flag is linked to notices from the same state, published from two quarters before the flagged quarter to its end.
-5. **Search:** the agent can search by keyword, state and date. A vector database isn't needed for a few dozen documents.
+5. **Search:** the agent can search by keyword, state and date. Drug lists can be searched too, but they are never matched to flags: a list names every drug, so it would seem to explain everything. A vector database isn't needed for a few dozen documents.
 
 Watched states, set in `pipeline/sources.json`: **DE, GA, IL, KY, MD, MS, NC, NV, OK, SC**.
 
@@ -153,11 +159,11 @@ Watched states, set in `pipeline/sources.json`: **DE, GA, IL, KY, MD, MS, NC, NV
 | AL, TN | The script couldn't connect |
 | The rest | No readable list found yet, or not checked |
 
-**Current coverage is low.** In Q2 2026, 8 of the 32 states with flags are watched, and only North Carolina has a matching notice. It holds about 18% of the flagged dollars. Many watched pages list legal notices and rarely mention GLP-1 drugs.
+**Current coverage is low.** In Q2 2026, 10 of the 37 states with flags are watched, and only North Carolina and Nevada have a matching notice. Illinois has none so far. Many watched pages list legal notices and rarely mention GLP-1 drugs.
 
 Only `.gov` sites are used, one page per second, following each site's `robots.txt`. A site that refuses scripts is not worked around. Each run reports which flagged states aren't watched and which pages failed.
 
-The agent never browses the web. If a document is missing, the case goes to a person.
+If the library has nothing, the audit agent may run a limited online search (planned for phase 4; see [the rules](#the-parts)). If that finds nothing either, the case goes to a person.
 
 ### Limits
 
@@ -200,14 +206,14 @@ What needs fixing or attention, sorted by dollars affected. Each finding has a c
 
 ### 2. Dashboard
 
-Shows the latest quarter, using approved numbers only. The share of spend approved is always visible, so a partial total isn't mistaken for the full one.
+Shows Illinois in the latest quarter it has approved numbers for. Q2 2026 is held for now, because prescriptions for all drugs fell 29%, so the charts run through Q1 2026 and the Q2 problem leads the error report. The share of spend approved is always visible, so a partial total isn't mistaken for the full one.
 
 | Chart | Question it answers |
 |---|---|
 | Headline numbers with change from last quarter and last year | Where do things stand? |
 | Line chart of spend by quarter, with events marked | What is the trend, and when did it change? |
 | Waterfall from last quarter to this one: price effect, volume effect | Why did spending move? |
-| Ranked bars of the biggest increases and decreases by state | Who is driving the change? |
+| Illinois against the typical state, by drug | Is it just Illinois, or everywhere? |
 | Line chart of price per unit against the national average cost | Is the price itself unusual? |
 | Stacked bars of spend approved, held and in review | How much can be trusted? |
 
@@ -269,9 +275,9 @@ Bad approvals matter most, because an approved error ends up in the insights. Sc
 ## Phases
 
 - [x] **1. Pipeline:** load the CMS files, build the metrics and flag odd numbers
-- [x] **2. Document library:** save, check, match and search official notices; add enrollment. Fully automatic for ten states; coverage of the flags is still low
+- [x] **2. Document library:** save, check, match and search official notices; add enrollment. Fully automatic for ten states, plus Illinois's drug lists; coverage of the flags is still low
 - [ ] **3. Test cases and scoring:** the 30 cases, the demo copy with planted errors, the hidden answer key and the scoring script
-- [ ] **4. Audit agent:** build it on Haiku, score it with and without documents, and add the stronger model only if needed
+- [ ] **4. Audit agent:** build it on Haiku, score it with and without documents, add the limited online search, and add the stronger model only if needed
 - [ ] **5. Insight agent and HTML page:** error report, dashboard, story and recommendations
 - [ ] **6. Demo:** plant errors, run everything on the latest quarter and reveal the answer key
 

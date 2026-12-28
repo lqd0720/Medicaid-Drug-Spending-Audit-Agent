@@ -1,7 +1,7 @@
 -- The SQL checks: one row per odd number and check, with the cause simple rules suggest.
 -- rule_cause is the baseline the audit agent has to beat.
 with m as (
-    select m.*, r.worst_rows_change, v.revision, v.revision_pct
+    select m.*, r.worst_rows_change, r.state_prescriptions_change, v.revision, v.revision_pct
     from {{ ref('metrics_state_drug_quarter') }} m
     left join {{ ref('int_state_rows') }} r using (state, quarter_start)
     left join {{ ref('revisions') }} v using (state, drug, quarter_start)
@@ -49,6 +49,15 @@ checks as (
         printf('CMS revised this number by %+.0f%%', 100 * revision_pct)
     from m
     where abs(revision_pct) > {{ var('revision_change') }} and abs(revision) >= {{ var('min_spend') }}
+
+    -- Holds every number in a state whose total moved, however normal each one looks by itself.
+    union all
+    select *, 'state_prescriptions', state_prescriptions_change, 0, coalesce(abs(spend_change), spend),
+        printf('Prescriptions for all drugs in this state moved %+.0f%% from last quarter',
+               100 * state_prescriptions_change)
+    from m
+    where abs(state_prescriptions_change) > {{ var('state_rx_change') }}
+        and spend is not null and greatest(spend, spend_last_quarter) > 0
 )
 
 select
@@ -56,6 +65,7 @@ select
     dollars::double as dollars_affected, reason,
     case
         when worst_rows_change < -{{ var('state_rows_drop') }} and spend_change < 0 then 'data error'
+        when state_prescriptions_change < -{{ var('state_rx_change') }} and spend_change < 0 then 'data error'
         when abs(revision_pct) > {{ var('revision_change') }} then 'data error'
         when check_name in ('price_vs_nadac', 'price_change', 'units_per_prescription') then 'data error'
         when check_name = 'spend_change' and abs(volume_effect) > 0.8 * abs(spend_change)
@@ -65,6 +75,8 @@ select
     case
         when worst_rows_change < -{{ var('state_rows_drop') }} and spend_change < 0
             then printf('Rows for this state fell %.0f%% across all drugs', -100 * worst_rows_change)
+        when state_prescriptions_change < -{{ var('state_rx_change') }} and spend_change < 0
+            then 'Prescriptions fell across all drugs, not just this one'
         when abs(revision_pct) > {{ var('revision_change') }} then 'The number changed between file versions'
         when check_name = 'price_vs_nadac' then 'Price is far from the national average cost'
         when check_name = 'price_change' then 'Price jumped for the same products'
