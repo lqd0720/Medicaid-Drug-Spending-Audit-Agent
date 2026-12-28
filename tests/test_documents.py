@@ -162,6 +162,24 @@ def test_a_table_loaded_from_a_data_file(con, tmp_path, site):
     assert status == "failed" and "format may have changed" in detail
 
 
+def test_notices_that_affect_every_drug(con, tmp_path, site):
+    root, pages, hits = site
+    edits = "/blog/2025/11/03/managed-care-claim-submission-edits"
+    pages["/list?page=0"] = 200, pages["/list?page=0"][1].replace("<main>", f'<main><a href="{edits}">Managed Care Claim Submission Edits</a>')
+    pages[edits] = 200, page("Claim Submission Edits", "Claims with a wrong member number are rejected.")
+    go(con, tmp_path, root)
+    linked = """select quarter, drug, title from docs.flag_documents join docs.documents using (doc_id)
+        where title like 'Managed%' order by 1"""
+    assert con.execute(linked).fetchall() == [("2025-Q4", None, "Managed Care Claim Submission Edits"),
+                                              ("2026-Q1", None, "Managed Care Claim Submission Edits")]
+    # One that was turned away under an older rule is read again, once.
+    con.execute("delete from docs.documents where title like 'Managed%'")
+    con.execute("update docs.links set status = 'not relevant' where title like 'Managed%'")
+    assert go(con, tmp_path, root)["saved"] == 1
+    hits.clear()
+    assert go(con, tmp_path, root)["saved"] == 0 and edits not in hits
+
+
 def test_unofficial_site_is_rejected(con, tmp_path):
     sources = {"since": "2025-01-01", "notices": [{"state": "NC", "url": "https://example.com/news", "link": "."}]}
     with pytest.raises(ValueError, match="not an official"):

@@ -4,10 +4,12 @@
 with m as (
     select m.*, m.drug = 'All other drugs' as is_rest,
         -- With only a few states to compare, the typical state is mostly this state itself
-        m.peer_states < {{ var('min_peers') }} as few_peers, r.worst_rows_change, r.state_prescriptions_change, v.revision, v.revision_pct
+        m.peer_states < {{ var('min_peers') }} as few_peers, r.worst_rows_change, r.state_prescriptions_change, v.revision, v.revision_pct,
+        g.missing_rows, g.missing_spend, g.states_that_lost_it
     from {{ ref('metrics_state_drug_quarter') }} m
     left join {{ ref('int_state_rows') }} r using (state, quarter_start)
     left join {{ ref('revisions') }} v using (state, drug, quarter_start)
+    left join {{ ref('int_missing_rows') }} g using (state, drug, quarter_start)
 ),
 
 checks as (
@@ -104,6 +106,12 @@ checks as (
     where abs(state_prescriptions_change) > {{ var('state_rx_change') }}
         and spend is not null and greatest(spend, spend_last_quarter) > 0
 
+    union all
+    select *, 'missing_row', missing_rows, 0, missing_spend,
+        printf('%d large rows from last quarter are gone, worth $%.0f then', missing_rows::int, missing_spend::double)
+    from m
+    where missing_rows > 0
+
     -- 4. Values CMS changed later
     union all
     select *, 'revision', revision_pct, 0, abs(revision),
@@ -134,6 +142,11 @@ ruled as (
                 then {'cause': 'data error', 'code': 'wrong_price', 'reason': 'Price jumped for the same products, but not in other states'}
             when check_name = 'units_per_prescription'
                 then {'cause': 'data error', 'code': 'wrong_units', 'reason': 'Quantity is out of line with other states'}
+            -- Checked against other states: a drug that left the market is gone almost everywhere
+            when check_name = 'missing_row' and states_that_lost_it > 0.5
+                then {'cause': 'real change', 'code': 'left_market', 'reason': 'Most states no longer report these rows'}
+            when check_name = 'missing_row'
+                then {'cause': 'data error', 'code': 'incomplete_drug', 'reason': 'Large rows are gone here, but not in most other states'}
             when check_name = 'spend_change' and abs(volume_effect) > 0.8 * abs(spend_change)
                 and coalesce(hidden_row_share_change, 0) <= {{ var('hidden_share_change') }}
                 then {'cause': 'real change', 'code': 'use_change', 'reason': 'Volume moved while row counts and price look normal'}

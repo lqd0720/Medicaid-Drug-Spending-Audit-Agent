@@ -60,6 +60,7 @@ def test_planted_problems(results):
     al = causes(con, "AL", "2026-Q2")
     assert al.pop(("Zepbound", "spend_change")) == "data error"
     assert al.pop(("All other drugs", "spend_change")) == "data error"
+    assert al.pop(("Zepbound", "missing_row")) == "data error"
     assert {d for d, _ in al} == {"Ozempic", "Wegovy", "Zepbound", "Bigpill", "All other drugs"}
     assert {c for _, c in al} == {"state_prescriptions"}
     assert causes(con, "CT", "2024-Q2") == {("Wegovy", "revision"): "data error"}
@@ -196,6 +197,38 @@ def test_a_smaller_move_is_held_when_other_states_do_not_share_it(cms):
     with duckdb.connect(str(cms.dir / "audit.duckdb"), read_only=True) as con:
         assert con.execute("select state, drug, quarter, check_name from flags").fetchall() == [
             ("IL", "Zepbound", "2026-Q1", "spend_change")]
+
+
+def test_a_large_row_that_disappears_is_held(cms):
+    """Entresto's pattern: the drug is falling everywhere, so losing a row in one state looks normal."""
+    dose = "00169452499"  # a second dose of Wegovy, so the drug itself doesn't vanish
+    for name in ("sdud_2024", "sdud_2025", "sdud_2026"):
+        copies = []
+        for r in cms.rows[name]:
+            if r[2] == WEGOVY:
+                copies.append(list(r))
+                copies[-1][2], copies[-1][5] = dose, "99"
+        cms.rows[name] += copies
+    product = next(list(r) for r in cms.rows["drug_products"] if r[3] == WEGOVY)
+    product[3] = dose
+    cms.rows["drug_products"].append(product)
+    for r in cms.rows["sdud_2026"]:
+        if r[2] in (WEGOVY, dose) and r[1] != "IL":
+            scale(r, volume=0.5)
+    cms.rows["sdud_2026"] = [r for r in cms.rows["sdud_2026"] if (r[1], r[2]) != ("IL", dose)]
+    # Zepbound leaves the market in 2026: gone from every state.
+    cms.rows["sdud_2026"] = [r for r in cms.rows["sdud_2026"] if r[2] != ZEPBOUND]
+    # A hidden row is still there, so it isn't missing.
+    hidden = pick(cms.rows["sdud_2026"], "KS", "1", OZEMPIC)
+    hidden[8], hidden[10:] = "true", [""] * 5
+    cms.publish()
+    run(cms.dir, download=False)
+    with duckdb.connect(str(cms.dir / "audit.duckdb"), read_only=True) as con:
+        gone = con.execute("""select state, drug, quarter, rule_cause, rule_code from flags
+            where check_name = 'missing_row' order by drug, state""").fetchall()
+        assert gone[0] == ("IL", "Wegovy", "2026-Q1", "data error", "incomplete_drug")
+        assert {g[1:] for g in gone[1:]} == {("Zepbound", "2026-Q1", "real change", "left_market")}
+        assert len(gone) == 13
 
 
 def test_a_price_change_everywhere_is_not_odd(cms):

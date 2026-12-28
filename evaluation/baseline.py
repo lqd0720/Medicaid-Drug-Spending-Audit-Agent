@@ -5,7 +5,7 @@ import duckdb
 
 # The order the checks are listed in flags.sql: values wrong by themselves come first
 CHECKS = ["invalid_values", "zero_spend", "cost_per_prescription", "price_vs_nadac", "units_per_prescription",
-          "spend_change", "spend_from_nothing", "price_change", "hidden_rows", "state_prescriptions", "revision"]
+          "missing_row", "spend_change", "spend_from_nothing", "price_change", "hidden_rows", "state_prescriptions", "revision"]
 VERDICT = {"data error": "data error", "real change": "approve", "unclear": "unclear"}
 
 

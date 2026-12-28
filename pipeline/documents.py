@@ -31,6 +31,11 @@ MIN_TEXT = 200  # fewer characters than this means we didn't get the real docume
 RELEVANT = re.compile(
     r"pharmac|prescription|medications?\b|preferred drug|prior (?:authorization|approval)"
     r"|(?:covered|outpatient|high[- ]cost|specialty) drugs?|drug (?:coverage|costs?|prices?|rebates?)", re.I)
+# A notice about how claims are sent, paid or approved can affect every drug without naming one. Only the
+# title is checked: the text of almost every notice mentions managed care in passing.
+STATEWIDE = re.compile(
+    r"\boutage\b|managed care|\bMCOs?\b|HealthChoice|claims? (?:submi|process|edit)"
+    r"|pharmacy (?:billing|prior auth|benefit)|updated preferred drug list|formulary", re.I)
 MONTHS = "January|February|March|April|May|June|July|August|September|October|November|December"
 DATES = re.compile(
     rf"\b(?P<m>{MONTHS}|(?:Jan|Feb|Mar|Apr|Aug|Sept?|Oct|Nov|Dec)\.) (?P<d>\d{{1,2}}), (?P<y>20\d\d)\b"
@@ -218,9 +223,9 @@ def create_tables(con) -> None:
 
 
 def save(con, data_dir: Path, item: dict, now: datetime) -> str:
-    """Store one document if it is about medicines. Returns what happened."""
+    """Store one document if it is about medicines or affects the whole state. Returns what happened."""
     text = "\n".join(item["pages"])
-    if not RELEVANT.search(f"{item['title']}\n{text}"):
+    if not (RELEVANT.search(f"{item['title']}\n{text}") or STATEWIDE.search(item["title"])):
         return "not relevant"
     # Web pages change in small ways on every visit, so a version is its text, not its bytes.
     sha = hashlib.sha256(text.encode()).hexdigest()
@@ -246,7 +251,10 @@ def save(con, data_dir: Path, item: dict, now: datetime) -> str:
 
 
 def match_flags(con) -> None:
-    """Link each flagged number to notices from its state and time that name the drug."""
+    """Link each flagged number to notices from its state and time that name the drug.
+
+    Notices that affect every drug are linked to the state as a whole, with no drug name.
+    """
     con.execute(r"""
         create or replace table docs.flag_documents as
         with flagged as (select distinct state, drug, quarter_start, quarter from main.flags),
@@ -274,6 +282,16 @@ def match_flags(con) -> None:
         )
         select *, row_number() over (partition by state, drug, quarter_start order by score desc, doc_id) as rank
         from scored""")
+    statewide = [doc_id for doc_id, title in con.execute(
+        "select doc_id, title from docs.documents where is_current").fetchall() if STATEWIDE.search(title)]
+    con.execute("""
+        insert into docs.flag_documents
+        select f.state, null, f.quarter_start, f.quarter, d.doc_id, 0,
+            row_number() over (partition by f.state, f.quarter_start order by d.published desc, d.doc_id)
+        from (select distinct state, quarter_start, quarter from main.flags) f
+        join docs.documents d on d.state = f.state and d.doc_id in (select unnest(?::varchar[]))
+            and d.published between f.quarter_start - interval 6 month
+                                and f.quarter_start + interval 3 month - interval 1 day""", [statewide])
 
 
 def search_documents(con, words: list[str], state: str | None = None,
@@ -308,7 +326,8 @@ def collect(con, data_dir: Path, sources: dict | None = None, suffix: str = ".go
     due = now - timedelta(days=RECHECK_DAYS)
     work = [("list", w) for w in sources["notices"]]
     work += [("notice", {"url": u, "state": st, "title": t, "published": p}) for u, st, t, p, status, at in seen
-             if status == "failed" or (status == "saved" and at <= due)]
+             if status == "failed" or (status == "saved" and at <= due)
+             or (status == "not relevant" and STATEWIDE.search(t))]  # turned away before this rule existed
 
     by_site: dict[str, list] = {}
     for kind, s in work:
@@ -350,6 +369,8 @@ def report(con, state: str = FOCUS_STATE) -> None:
         from main.number_status s
         where s.state = ? and s.status = 'held' group by 1 order by 1 desc limit 1""", [state]).fetchone() or ("", 0, 0)
     print(f"  {state} {quarter}: {held} numbers held; {explained} have a notice that may explain them")
+    print("  Notices that affect every drug: " + str(con.execute("""select count(*) from docs.flag_documents
+        where drug is null and state = ? and quarter = ?""", [state, quarter]).fetchone()[0]))
     for state, detail in con.execute(
             "select state, detail from docs.watched_pages where status = 'failed' order by 1").fetchall():
         print(f"  {state} list failed: {detail}")

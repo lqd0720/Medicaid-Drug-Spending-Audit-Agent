@@ -172,16 +172,16 @@ Each spending row is one state, drug code, quarter and payment type (fee-for-ser
 This is the retrieval (RAG) part of the project. Code fills the library before the audit agent starts, so every run uses the same documents and every citation points to a saved copy.
 
 1. **Find:** on every run, the script reads Illinois's official notice pages and opens every new notice. Nothing is picked by hand.
-2. **Check:** it keeps a notice only if the text is about medicines or pharmacies, whichever drug it names.
+2. **Check:** it keeps a notice only if the text is about medicines or pharmacies, whichever drug it names, or the title is about how claims are sent, paid or approved.
 3. **Store:** the file is saved, and its text goes into DuckDB page by page with the state, date and link. If a notice's text changes, both versions are kept.
 4. **Match:** each flag is linked to notices that name the drug, from the same state, published from two quarters before the flagged quarter to its end.
 5. **Search:** the agent can search by keyword, state and date. A vector database isn't needed for so few documents.
 
 The pages are set in `pipeline/sources.json`.
 
-**What it holds now:** 86 notices since January 2024, such as Rybelsus tablets being replaced by Ozempic tablets, and the outage that switched off approval checks for state-paid prescriptions from February 2024 to April 2025. Thirteen held numbers have a notice that names the drug: 2 in Q1 2026 and 11 in Q2. A match is only a lead; the agent must still check that it fits.
+**What it holds now:** 98 notices since January 2024, such as Rybelsus tablets being replaced by Ozempic tablets, and the outage that switched off approval checks for state-paid prescriptions from February 2024 to April 2025. Thirteen held numbers have a notice that names the drug: 2 in Q1 2026 and 11 in Q2. A match is only a lead; the agent must still check that it fits.
 
-**What it misses:** a notice that affects every drug, like the outage, names none, so it isn't linked to any flag and can only be found by searching. A billing notice that never mentions medicines or pharmacies isn't kept.
+**Notices that affect every drug**, like that outage or new checks on managed care claims, name no drug. Code recognizes them by their title and links them to the whole state for the quarters around them.
 
 The drug lists are kept as data, not as documents: they answer "is this drug preferred, and since when?" with a lookup.
 
@@ -243,6 +243,7 @@ Three layers, from the whole file down to single numbers. Limits are starting po
 | `price_vs_nadac` | Price is more than 25% from the national average cost, and more than 25% from what the typical state pays against it |
 | `units_per_prescription` | Quantity is more than 40% from the typical state |
 | `spend_change` | Spending moved more than 50% from last quarter, or by at least 0.5% of everything the state spends on drugs, or by more than 30% and at least 30 points more or less than in the typical state |
+| `missing_row` | A drug code and payment type that had $250,000 or more last quarter has no row at all now |
 | `spend_from_nothing` | Spending follows a quarter with none visible |
 | `price_change` | The price of the same products moved more than 15%, and by 15 points more or less than in the typical state |
 | `hidden_rows` | The share of hidden rows rose by more than 30 points while spending fell |
@@ -283,7 +284,7 @@ What needs fixing or attention, sorted by dollars affected. Each finding has a c
 
 It shows the latest quarter with at least 90% of Illinois's spend approved after the audit. The share approved is always visible, so a partial total isn't mistaken for the full one.
 
-**Where that stands, before any audit:** Q1 2026 is 88.6% approved, so clearing some of its 82 held numbers would pass it. Q2 2026 is fully held, because prescriptions for all drugs fell 29%. That problem would lead the error report.
+**Where that stands, before any audit:** Q1 2026 is 88.5% approved, so clearing some of its 83 held numbers would pass it. Q2 2026 is fully held, because prescriptions for all drugs fell 29%. That problem would lead the error report.
 
 ### 3. Story and recommendations
 
@@ -324,17 +325,17 @@ The copies go to `data/evaluation/` and `data/demo/` and can take about 5 GB mor
 
 | Score | What it measures | Goal | Simple SQL rules |
 |---|---|---|---|
-| Bad approvals | Numbers released that should have been held | 0 | **6 of 20** |
+| Bad approvals | Numbers released that should have been held | 0 | **3 of 20** |
 | Missed by the SQL checks | Errors never flagged, so approved automatically | 0 | 1 of 15 |
-| Right verdict | Approve, data error or unclear | | 14 of 28 |
-| Right verdict and cause | Right for the right reason | 80% or more | **6 of 28** |
+| Right verdict | Approve, data error or unclear | | 18 of 28 |
+| Right verdict and cause | Right for the right reason | 80% or more | **10 of 28** |
 | False alarms | Correct numbers it called errors | Under 10% | 0 of 9 |
 | Overconfident | Called an error when the evidence can't settle it | | 4 of 5 |
-| Sent to a person without need | An answer was possible | Lower, if the scores above hold | 3 of 28 |
+| Sent to a person without need | An answer was possible | Lower, if the scores above hold | 2 of 28 |
 | Evidence holds up | Code reruns its queries and gets the same figures | 100% | none given |
 | Cost per case | Total cost ÷ cases, and the share that moved up | About 1 cent | $0 |
 
-The rules are the score to beat. They catch every easy error, but they read missing rows as "patients stopped using the drug" and approve them.
+The rules are the score to beat. They catch every easy error, but when a month of data is missing they read it as "patients stopped using the drug" and approve it. They also never say "unclear" when they should.
 
 Bad approvals matter most, because an approved error ends up in the insights. Sending an error to a person is safe, so it isn't a bad approval, but it is counted. Scores are reported separately, not blended into one.
 
@@ -351,7 +352,7 @@ The last comparison shows what the cascade adds over Haiku alone: fewer bad appr
 
 **Insight checks:** every figure is correct, the cited source supports the claim, the story adds something the charts don't show, and the recommendation follows from the evidence.
 
-**Known gap in the checks:** they can miss part of one drug's data going missing. Simulated on 1,484 unflagged Illinois numbers with at least $600,000 the quarter before, a 40% loss is caught 81% of the time and a 30% loss 28%. Losses under $250,000 are never caught. A loss also passes if other states really fell that quarter: Entresto could lose 47% in Q1 2026 unnoticed, because it fell 51% in the typical state.
+**Known gap in the checks:** they can miss part of one drug's data going missing. Simulated on 1,484 unflagged Illinois numbers with at least $600,000 the quarter before, a 40% loss is caught 81% of the time and a 30% loss 28%. Losses under $250,000 are never caught. A loss also passes if every row is still there and other states really fell that quarter.
 
 ## Phases
 
