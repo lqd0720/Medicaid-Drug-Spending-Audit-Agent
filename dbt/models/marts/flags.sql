@@ -1,11 +1,12 @@
 -- The SQL checks: one row per odd number and check, with the cause simple rules suggest.
 -- rule_cause is the baseline the audit agent has to beat.
 with m as (
-    select m.*, r.worst_rows_change, r.state_prescriptions_change, v.revision, v.revision_pct
+    select m.*, m.drug = 'All other drugs' as is_rest,
+        -- With only a few states to compare, the typical state is mostly this state itself
+        m.peer_states < {{ var('min_peers') }} as few_peers, r.worst_rows_change, r.state_prescriptions_change, v.revision, v.revision_pct
     from {{ ref('metrics_state_drug_quarter') }} m
     left join {{ ref('int_state_rows') }} r using (state, quarter_start)
     left join {{ ref('revisions') }} v using (state, drug, quarter_start)
-    where not m.is_national
 ),
 
 checks as (
@@ -20,16 +21,20 @@ checks as (
     select *, 'zero_spend', zero_spend_rows, 0, coalesce(cost_at_nadac, 0),
         printf('%d rows report units or prescriptions but $0 of spending', zero_spend_rows::int)
     from m
-    where zero_spend_rows > 0
+    where zero_spend_rows > 0 and not is_rest
 
     union all
     select *, 'cost_per_prescription', cost_per_prescription, peer_cost_per_prescription, spend,
         printf('$%.0f per prescription; other states pay $%.0f', cost_per_prescription, peer_cost_per_prescription)
     from m
-    where cost_per_prescription not between {{ var('cost_per_rx_min') }} and {{ var('cost_per_rx_max') }}
+    where (cost_per_prescription > {{ var('cost_per_rx_times') }} * peer_cost_per_prescription
+           or cost_per_prescription < peer_cost_per_prescription / {{ var('cost_per_rx_times') }})
+        and greatest(spend, prescriptions * peer_cost_per_prescription) >= {{ var('min_dollars') }}
+        and not few_peers and not is_rest
 
-    -- 2. Values far from a reference: the national price or other states
     union all
+    -- Cheap generics cost more than the national price everywhere, because pharmacies are also paid a
+    -- fee for each prescription. So the price must be odd against the typical state as well.
     -- Size is judged by the larger of actual spend and cost at the national price. Otherwise a price
     -- that is far too low would make the number look too small to check.
     select *, 'price_vs_nadac', price_vs_nadac, peer_price_vs_nadac, abs(spend_with_nadac - cost_at_nadac),
@@ -37,7 +42,8 @@ checks as (
                price_vs_nadac, peer_price_vs_nadac)
     from m
     where abs(price_vs_nadac - 1) > {{ var('price_vs_nadac') }}
-        and greatest(spend, cost_at_nadac) >= {{ var('min_spend') }}
+        and (few_peers or abs(price_vs_nadac / nullif(peer_price_vs_nadac, 0) - 1) > {{ var('price_vs_nadac') }})
+        and greatest(spend, cost_at_nadac) >= {{ var('min_dollars') }} and not is_rest
 
     union all
     select *, 'units_per_prescription', units_per_prescription, peer_units_per_prescription, spend,
@@ -45,7 +51,8 @@ checks as (
                units_per_prescription, peer_units_per_prescription)
     from m
     where abs(units_per_prescription / peer_units_per_prescription - 1) > {{ var('units_per_rx') }}
-        and greatest(spend, prescriptions * peer_cost_per_prescription) >= {{ var('min_spend') }}
+        and greatest(spend, prescriptions * peer_cost_per_prescription) >= {{ var('min_dollars') }}
+        and not few_peers and not is_rest
 
     -- 3. Values that moved sharply from last quarter
     union all
@@ -53,28 +60,36 @@ checks as (
         printf('Spend moved %+.0f%% from last quarter; other states moved %+.0f%%',
                100 * spend_change_pct, 100 * peer_spend_change_pct)
     from m
-    where abs(spend_change_pct) > {{ var('spend_change') }} and abs(spend_change) >= {{ var('spend_change_min') }}
+    -- A large percentage, or a move big enough to shift the state's total whatever the percentage
+    where (abs(spend_change_pct) > {{ var('spend_change') }}
+           or abs(spend_change) >= {{ var('state_spend_share') }} * state_spend_last_quarter)
+        and abs(spend_change) >= {{ var('min_dollars') }} and spend_last_quarter > 0
 
     union all
     -- No percentage exists when last quarter was zero, hidden or absent, so spend_change can't see these.
     select *, 'spend_from_nothing', spend, 0, spend,
         printf('$%.0f of spending after a quarter with none visible', spend::double)
     from m
-    where coalesce(spend_last_quarter, 0) = 0 and spend >= {{ var('spend_change_min') }}
+    where coalesce(spend_last_quarter, 0) = 0 and spend >= {{ var('min_dollars') }}
         and quarter_start > (select min(quarter_start) from m)
 
     union all
-    select *, 'price_change', price_change_pct, 0, abs(price_effect),
-        printf('Price of the same products moved %+.0f%% from last quarter', 100 * price_change_pct)
+    select *, 'price_change', price_change_pct, peer_price_change_pct, abs(price_effect),
+        printf('Price of the same products moved %+.0f%% from last quarter; other states moved %+.0f%%',
+               100 * price_change_pct, 100 * peer_price_change_pct)
     from m
-    where abs(price_change_pct) > {{ var('price_change') }} and greatest(spend, spend_last_quarter) >= {{ var('min_spend') }}
+    where abs(price_change_pct) > {{ var('price_change') }}
+        and (few_peers or abs(price_change_pct - peer_price_change_pct) > {{ var('price_change') }})
+        and greatest(spend, spend_last_quarter) >= {{ var('min_dollars') }} and not is_rest
 
     union all
     select *, 'hidden_rows', hidden_row_share, hidden_row_share - hidden_row_share_change, spend_last_quarter,
         printf('Hidden rows went from %.0f%% to %.0f%%',
                100 * (hidden_row_share - hidden_row_share_change), 100 * hidden_row_share)
     from m
-    where hidden_row_share_change > {{ var('hidden_share_change') }} and spend_last_quarter >= {{ var('min_spend') }}
+    -- Only when visible spending fell with it
+    where hidden_row_share_change > {{ var('hidden_share_change') }}
+        and spend_last_quarter - coalesce(spend, 0) >= {{ var('min_dollars') }} and not is_rest
 
     union all
     -- Holds every number in a state whose total moved, however normal each one looks by itself.
@@ -90,7 +105,7 @@ checks as (
     select *, 'revision', revision_pct, 0, abs(revision),
         printf('CMS revised this number by %+.0f%%', 100 * revision_pct)
     from m
-    where abs(revision_pct) > {{ var('revision_change') }} and abs(revision) >= {{ var('min_spend') }}
+    where abs(revision_pct) > {{ var('revision_change') }} and abs(revision) >= {{ var('min_dollars') }}
 ),
 
 -- The simple rules: the first one that fits gives the cause.
@@ -108,11 +123,11 @@ ruled as (
             when abs(revision_pct) > {{ var('revision_change') }}
                 then {'cause': 'data error', 'reason': 'The number changed between file versions'}
             when check_name = 'cost_per_prescription'
-                then {'cause': 'data error', 'reason': 'Cost per prescription is outside the possible range for these drugs'}
+                then {'cause': 'data error', 'reason': 'Cost per prescription is far from the typical state'}
             when check_name = 'price_vs_nadac'
                 then {'cause': 'data error', 'reason': 'Price is far from the national average cost'}
             when check_name = 'price_change'
-                then {'cause': 'data error', 'reason': 'Price jumped for the same products'}
+                then {'cause': 'data error', 'reason': 'Price jumped for the same products, but not in other states'}
             when check_name = 'units_per_prescription'
                 then {'cause': 'data error', 'reason': 'Quantity is out of line with other states'}
             when check_name = 'spend_change' and abs(volume_effect) > 0.8 * abs(spend_change)

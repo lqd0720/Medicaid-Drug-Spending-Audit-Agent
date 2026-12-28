@@ -1,5 +1,6 @@
 """Run the whole pipeline: python -m pipeline.run"""
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -9,8 +10,8 @@ from pathlib import Path
 
 import duckdb
 
-from . import documents
-from .config import ROOT
+from . import documents, drug_list
+from .config import FOCUS_STATE, ROOT
 from .download import download_all, latest, read_manifest
 from .health import HealthStop, check_files, check_loaded
 from .load import connect, load_version, rank_versions
@@ -23,7 +24,7 @@ def run_dbt(data_dir: Path) -> None:
     out = data_dir.resolve() / "dbt"
     result = subprocess.run(
         [str(dbt), "build", "--project-dir", str(ROOT / "dbt"), "--profiles-dir", str(ROOT / "dbt"),
-         "--target-path", str(out / "target"), "--log-path", str(out / "logs"), "--quiet"], env=env)
+         "--vars", json.dumps({"focus_state": FOCUS_STATE}), "--target-path", str(out / "target"), "--log-path", str(out / "logs"), "--quiet"], env=env)
     if result.returncode:
         raise RuntimeError("dbt build failed; see the messages above")
 
@@ -39,6 +40,7 @@ def run(data_dir: Path, download: bool = True, dbt: bool = True, docs: bool = Tr
         if download:
             print("1. Download")
             download_all(data_dir)
+            print(f"  drug list: {drug_list.collect(con, data_dir)} new versions")
         entries = read_manifest(data_dir)
 
         print("2. Check files and load")
@@ -70,7 +72,7 @@ def run(data_dir: Path, download: bool = True, dbt: bool = True, docs: bool = Tr
             print(f"  {held:,} of {total:,} numbers held for review")
 
         if dbt and docs and download:
-            print("7. Collect official documents")
+            print("7. Collect official notices")
             result = documents.collect(con, data_dir)
             print(f"  {result['saved']} new, {result['total']} in the library")
             documents.report(con)

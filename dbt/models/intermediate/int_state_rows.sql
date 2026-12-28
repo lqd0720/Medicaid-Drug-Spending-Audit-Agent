@@ -6,7 +6,7 @@ with counts as (
            sum(number_of_prescriptions::bigint) as rx
     from {{ source('raw', 'sdud') }}
     join {{ source('ops', 'file_versions') }} v using (dataset, version_id)
-    where v.recency = 1
+    where v.recency = 1 and state <> 'XX'
     group by all
 ),
 quarters as (select distinct quarter_start from counts),

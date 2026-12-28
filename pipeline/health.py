@@ -51,7 +51,7 @@ CURRENT_SDUD = """
     group by all"""
 
 
-# All drugs, because the state totals use them too. GLP-1 rows are also checked in dbt, where they hold numbers.
+# Bad amounts and duplicates are also checked in dbt, where they hold the number they belong to.
 BAD_ROWS = """
     with rows as (
         select s.* from raw.sdud s join ops.file_versions v using (dataset, version_id) where v.recency = 1

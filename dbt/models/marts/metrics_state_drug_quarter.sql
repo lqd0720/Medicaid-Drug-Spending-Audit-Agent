@@ -1,37 +1,44 @@
 -- The core metrics: one row per state, drug and quarter.
--- state = 'XX' is CMS's own national total. Never add it to the states.
-with quarters as (select distinct quarter_start from {{ ref('int_ndc_quarter') }}),
+with codes as (
+    select n.*, d.drug, d.drug_type, d.unit_type
+    from {{ ref('int_ndc_quarter') }} n join {{ ref('int_drugs') }} d using (ndc)
+    where n.version_recency = 1
+),
+quarters as (select distinct quarter_start from codes),
 
 totals as (
     select
-        n.state, n.drug, n.quarter_start,
+        n.state, n.drug, n.quarter_start, min(n.drug_type) as drug_type,
+        -- Units can only be added up when every product is counted the same way (tablets, mL)
+        count(distinct n.unit_type) = 1 and count(n.unit_type) = count(*) as same_unit,
         sum(n.units) as units, sum(n.prescriptions) as prescriptions, sum(n.spend) as spend,
         sum(n.row_count) as row_count, sum(n.hidden_rows) as hidden_rows,
         sum(n.invalid_rows) as invalid_rows, sum(n.zero_spend_rows) as zero_spend_rows,
         sum(n.spend) filter (c.nadac_per_unit is not null and n.units > 0) as spend_with_nadac,
         sum(n.units * c.nadac_per_unit) as cost_at_nadac
-    from {{ ref('int_ndc_quarter') }} n
-    left join {{ ref('stg_nadac_glp1') }} c using (ndc, quarter_start)
-    group by all
+    from codes n
+    left join {{ ref('stg_nadac') }} c using (ndc, quarter_start)
+    group by n.state, n.drug, n.quarter_start
 ),
 
 -- Keep a row for quarters after a drug first appears, so a drug that vanishes is still seen.
 spine as (
-    select f.state, f.drug, q.quarter_start
-    from (select state, drug, min(quarter_start) as first_quarter from totals group by all) f
+    select f.state, f.drug, f.drug_type, q.quarter_start
+    from (select state, drug, min(drug_type) as drug_type, min(quarter_start) as first_quarter
+          from totals group by state, drug) f
     join quarters q on q.quarter_start >= f.first_quarter
 ),
 
 metrics as (
     select
-        s.state, s.state = 'XX' as is_national, s.drug, s.quarter_start,
+        s.state, s.drug, s.drug_type, s.quarter_start,
         year(s.quarter_start) || '-Q' || quarter(s.quarter_start) as quarter,
         -- no rows at all is zero; rows with every value hidden is unknown (null)
         case when t.row_count is null then 0 else t.spend end as spend,
         case when t.row_count is null then 0 else t.units end as units,
         case when t.row_count is null then 0 else t.prescriptions end as prescriptions,
-        t.spend / nullif(t.units, 0) as price_per_unit,
-        t.units / nullif(t.prescriptions, 0) as units_per_prescription,
+        case when t.same_unit then t.spend / nullif(t.units, 0) end as price_per_unit,
+        case when t.same_unit then t.units / nullif(t.prescriptions, 0) end as units_per_prescription,
         t.spend / nullif(t.prescriptions, 0) as cost_per_prescription,
         t.spend_with_nadac,
         t.cost_at_nadac,
@@ -42,7 +49,7 @@ metrics as (
         coalesce(t.invalid_rows, 0) as invalid_rows,
         coalesce(t.zero_spend_rows, 0) as zero_spend_rows,
         e.enrollment,
-        -- null for Puerto Rico and the national total, which are not in the enrollment file
+        -- null for Puerto Rico, which is not in the enrollment file
         1000 * (case when t.row_count is null then 0 else t.prescriptions end) / e.enrollment
             as prescriptions_per_1000_enrollees
     from spine s
@@ -75,9 +82,13 @@ compared as (
 
 select
     *,
-    median(spend_change_pct) filter (not is_national) over w as peer_spend_change_pct,
-    median(units_per_prescription) filter (not is_national) over w as peer_units_per_prescription,
-    median(cost_per_prescription) filter (not is_national) over w as peer_cost_per_prescription,
-    median(price_vs_nadac) filter (not is_national) over w as peer_price_vs_nadac
+    -- The typical state: a middle value, so a few bad states can't move it
+    median(spend_change_pct) over w as peer_spend_change_pct,
+    median(price_change_pct) over w as peer_price_change_pct,
+    median(units_per_prescription) over w as peer_units_per_prescription,
+    median(cost_per_prescription) over w as peer_cost_per_prescription,
+    median(price_vs_nadac) over w as peer_price_vs_nadac,
+    count(cost_per_prescription) over w as peer_states,
+    sum(spend_last_quarter) over (partition by state, quarter_start) as state_spend_last_quarter
 from compared
 window w as (partition by drug, quarter_start)

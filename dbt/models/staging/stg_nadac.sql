@@ -6,6 +6,5 @@ select
     count(*) as weeks
 from {{ source('raw', 'nadac') }} n
 join {{ source('ops', 'file_versions') }} v using (dataset, version_id)
-join {{ ref('glp1_drugs') }} d using (ndc)
 where v.recency = 1
 group by all

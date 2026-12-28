@@ -1,9 +1,8 @@
 -- How much CMS changed each number between the last two versions of a file.
 -- Empty until CMS publishes a second version of something we have saved.
 with by_version as (
-    select state, drug, quarter_start, version_recency, sum(spend) as spend
-    from {{ ref('stg_sdud_glp1') }}
-    where version_recency <= 2
+    select n.state, d.drug, n.quarter_start, n.version_recency, sum(n.spend) as spend
+    from {{ ref('int_ndc_quarter') }} n join {{ ref('int_drugs') }} d using (ndc)
     group by all
 ),
 revised_files as (

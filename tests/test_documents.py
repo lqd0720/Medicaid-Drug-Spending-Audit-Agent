@@ -8,7 +8,7 @@ import pytest
 
 from pipeline import documents
 
-FILLER = "This notice is for pharmacy providers. " * 10
+FILLER = "This notice is for enrolled providers. " * 10
 LONG_AGO = "update docs.links set checked_at = checked_at - interval 30 day"
 
 
@@ -38,8 +38,9 @@ def site():
     pages["/list?page=0"] = 200, f'<main><a href="{back}">Pharmacy update</a><a href="/blog/2025/12/01/parking">Parking</a></main>'
     pages["/list?page=1"] = 200, f'<main><a href="{end}">Coverage change</a><a href="/blog/2025/09/01/benefit-dental">Dental benefit</a></main>'
     pages["/list?page=2"] = 200, '<main><a href="/blog/2023/01/01/old-drug-news">Old drug news</a></main>'
-    pages[end] = 200, page("Coverage change", "Coverage of GLP\u20111 drugs such as Wegovy for obesity ends October 1.")
-    pages[back] = 200, page("Pharmacy update", "Coverage of GLP-1 drugs for weight loss returns.")
+    pages[end] = 200, page("Coverage change", "Pharmacies: coverage of GLP\u20111 drugs such as Wegovy for obesity ends October 1.")
+    pages[back] = 200, page("Pharmacy update", "Pharmacies: coverage of Wegovy for weight loss returns.")
+    pages["/blog/2025/12/01/parking"] = 200, page("Parking", "The garage is closed.")
     pages["/blog/2025/09/01/benefit-dental"] = 200, page("Dental benefit", "Cleanings are covered.")
     yield root, pages, hits
     server.shutdown()
@@ -48,14 +49,13 @@ def site():
 @pytest.fixture
 def con():
     con = duckdb.connect()
-    con.execute("create table glp1_drugs as select 'Wegovy injection' as drug, 'Wegovy' as brand, 'semaglutide' as ingredient, 'weight loss' as primary_use")
-    con.execute("""create table flags as select 'NC' as state, 'Wegovy injection' as drug, q::date as quarter_start,
+    con.execute("""create table flags as select 'NC' as state, 'Wegovy' as drug, q::date as quarter_start,
         year(q::date) || '-Q' || quarter(q::date) as quarter from unnest(['2025-10-01', '2026-01-01', '2024-01-01']) t(q)""")
     return con
 
 
 def go(con, tmp_path, root):
-    sources = {"since": "2025-01-01", "watch": [
+    sources = {"since": "2025-01-01", "notices": [
         {"state": "NC", "url": root + "/list?page={page}", "link": r"^/blog/", "max_pages": 9}]}
     return documents.collect(con, tmp_path, sources, suffix="127.0.0.1", delay=0)
 
@@ -66,8 +66,8 @@ def test_watched_page_finds_the_notice_for_each_flag(con, tmp_path, site):
     top = dict(con.execute("""select f.quarter, d.published from docs.flag_documents f
         join docs.documents d using (doc_id) where rank = 1""").fetchall())
     assert top == {"2025-Q4": date(2025, 9, 5), "2026-Q1": date(2025, 12, 19)}
-    # Off-topic and old notices aren't opened; a dental notice is opened but not kept.
-    assert not any("parking" in h or "old-drug" in h for h in hits)
+    # Old notices aren't opened. Notices that aren't about medicines are opened but not kept.
+    assert not any("old-drug" in h for h in hits)
     assert con.execute("select status from docs.links where url like '%dental'").fetchone() == ("not relevant",)
 
 
@@ -83,10 +83,10 @@ def test_only_changed_text_makes_a_new_version(con, tmp_path, site):
     root, pages, _ = site
     go(con, tmp_path, root)
     url = "/blog/2025/12/19/pharmacy-update"
-    pages[url] = 200, page("Pharmacy update", "Coverage of GLP-1 drugs for weight loss returns.", extra="new menu")
+    pages[url] = 200, page("Pharmacy update", "Pharmacies: coverage of Wegovy for weight loss returns.", extra="new menu")
     con.execute(LONG_AGO)
     assert go(con, tmp_path, root)["saved"] == 0
-    pages[url] = 200, page("Pharmacy update", "Correction: GLP-1 drugs for weight loss return in March.")
+    pages[url] = 200, page("Pharmacy update", "Correction for pharmacies: Wegovy for weight loss returns in March.")
     con.execute(LONG_AGO)
     assert go(con, tmp_path, root) == {"saved": 1, "total": 2}
     assert con.execute("select count(*) from docs.documents").fetchone() == (3,)
@@ -120,26 +120,14 @@ def test_date_beside_the_link(con, tmp_path, site):
     root, pages, _ = site
     pages["/list?page=0"] = 200, """<main><ul><li>9/14/2025 <a href="/blog/a">Drug coverage</a></li>
         <li>9/14/2019 <a href="/blog/b">Old drug coverage</a></li></ul></main>"""
-    pages["/blog/a"] = 200, page("Drug coverage", "Zepbound is covered.")
+    pages["/blog/a"] = 200, page("Drug coverage", "Pharmacies can dispense Zepbound.")
     go(con, tmp_path, root)
     assert con.execute("select published from docs.documents where url like '%/a'").fetchone() == (date(2025, 9, 14),)
     assert con.execute("select count(*) from docs.links where url like '%/b'").fetchone() == (0,)
 
 
-def test_drug_lists_are_searchable_but_never_explain_a_flag(con, tmp_path, site):
-    root, pages, _ = site
-    pages["/lists"] = 200, '<main><a href="/files/PDL10012025.html">Preferred Drug List - 10/01/2025</a></main>'
-    pages["/files/PDL10012025.html"] = 200, page("Preferred Drug List", "GLP-1: Trulicity PREFERRED, Wegovy NON_PREFERRED.")
-    sources = {"since": "2025-01-01", "watch": [
-        {"state": "NC", "url": root + "/lists", "link": r"(?i)pdl[^/]*\.html$", "reference": True}]}
-    assert documents.collect(con, tmp_path, sources, suffix="127.0.0.1", delay=0) == {"saved": 1, "total": 1}
-    assert con.execute("select count(*) from docs.flag_documents").fetchone() == (0,)
-    hit = documents.search_documents(con, ["Trulicity", "preferred"], state="NC")[0]
-    assert hit["is_reference"] and hit["published"] == date(2025, 10, 1)
-
-
 def test_unofficial_site_is_rejected(con, tmp_path):
-    sources = {"since": "2025-01-01", "watch": [{"state": "NC", "url": "https://example.com/news", "link": "."}]}
+    sources = {"since": "2025-01-01", "notices": [{"state": "NC", "url": "https://example.com/news", "link": "."}]}
     with pytest.raises(ValueError, match="not an official"):
         documents.collect(con, tmp_path, sources)
 
@@ -157,6 +145,7 @@ def test_search_finds_the_right_page(con, tmp_path, site):
     ("Dec. 11, 2025 MB# 25-039", date(2025, 12, 11)),
     ("Changes, Effective January 1, 2026 04/03/2026", date(2026, 4, 3)),
     ("https://x.gov/web_announcement_3337_20240422.pdf", date(2024, 4, 22)),
+    ("https://x.gov/notices/20260410PubComments.pdf", date(2026, 4, 10)),
     ("No date here", None)])
 def test_dates(text, expected):
     assert documents.find_date(text) == expected

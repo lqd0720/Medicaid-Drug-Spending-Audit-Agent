@@ -1,9 +1,7 @@
 """Step 7: collect official notices that may explain the flags.
 
-sources.json lists Illinois's official notice pages. Each run reads those pages,
-opens the new notices and keeps the ones about GLP-1 drugs. Nothing is picked by hand.
-Pages marked "reference" hold drug lists. They can be searched, but they name every drug,
-so they are never counted as an explanation for a flag.
+sources.json lists the state's official notice pages. Each run reads those pages, opens the
+new notices and keeps the ones about drugs or pharmacies. Nothing is picked by hand.
 Only .gov sites are used, robots.txt is respected, and a site that refuses scripts
 is reported, never worked around.
 """
@@ -29,14 +27,10 @@ USER_AGENT = "medicaid-notice-reader/1.0 (research script)"
 RECHECK_DAYS = 7
 MIN_TEXT = 200  # fewer characters than this means we didn't get the real document
 
-# Notices often leave out brand names, so the class and its use count too.
+# A notice is kept if it is about medicines or pharmacies, whichever drug it names.
 RELEVANT = re.compile(
-    r"glp-?\s?1|wegovy|zepbound|saxenda|ozempic|mounjaro|rybelsus|trulicity|victoza|foundayo"
-    r"|semaglutide|tirzepatide|liraglutide|dulaglutide|orforglipron"
-    r"|anti-?obesity|obesity (?:treatment|medic|drug)|weight[- ](?:loss|management|control)", re.I)
-# Which links on a bulletin page are worth opening. The text decides whether to keep them.
-WORTH_OPENING = re.compile(
-    RELEVANT.pattern + r"|pharmac|drug|prescri|medication|coverage|covered|benefit|budget", re.I)
+    r"pharmac|prescription|medications?\b|preferred drug|prior (?:authorization|approval)"
+    r"|(?:covered|outpatient|high[- ]cost|specialty) drugs?|drug (?:coverage|costs?|prices?|rebates?)", re.I)
 MONTHS = "January|February|March|April|May|June|July|August|September|October|November|December"
 DATES = re.compile(
     rf"\b(?P<m>{MONTHS}|(?:Jan|Feb|Mar|Apr|Aug|Sept?|Oct|Nov|Dec)\.) (?P<d>\d{{1,2}}), (?P<y>20\d\d)\b"
@@ -82,7 +76,7 @@ def find_date(*places: str) -> date | None:
     for text in places:
         text = " ".join(text.split())
         try:
-            if m := re.search(r"/(20\d\d)/(\d\d)/(\d\d)/|_(20\d\d)(\d\d)(\d\d)\.pdf$", text):
+            if m := re.search(r"/(20\d\d)/(\d\d)/(\d\d)/|_(20\d\d)(\d\d)(\d\d)\.pdf$|/(20\d\d)(\d\d)(\d\d)[^/\d][^/]*$", text):
                 return date(*(int(x) for x in m.groups() if x))
             for m in DATES.finditer(text):
                 if re.search(r"effective( date)?:? $", text[:m.start()], re.I):
@@ -180,9 +174,6 @@ def visit(root: str, work: list[tuple], known: set[str], since: date, suffix: st
                 continue
         for notice in notices:
             item = {"kind": "notice", "state": source["state"], **notice}
-            if not WORTH_OPENING.search(f"{item['title']} {item['url']}"):
-                out.append(item | {"skipped": "title not about drugs or coverage"})
-                continue
             try:
                 body = site.get(item["url"])
                 out.append(item | {"body": body, "pages": read_document(body)})
@@ -198,7 +189,6 @@ def create_tables(con) -> None:
     con.execute("""create table if not exists docs.documents (
         doc_id varchar primary key, state varchar, title varchar, url varchar, published date,
         path varchar, text_sha256 varchar, fetched_at timestamptz, is_current boolean)""")
-    con.execute("alter table docs.documents add column if not exists is_reference boolean default false")
     con.execute("create table if not exists docs.pages (doc_id varchar, page integer, text varchar)")
     con.execute("""create table if not exists docs.links (
         url varchar primary key, state varchar, title varchar, published date,
@@ -207,15 +197,8 @@ def create_tables(con) -> None:
         url varchar primary key, state varchar, status varchar, detail varchar, checked_at timestamptz)""")
 
 
-def is_reference(url: str, sources: dict) -> bool:
-    """Did this document come from a list page marked as reference?"""
-    at = urlsplit(url)
-    return any(s.get("reference") and at.netloc == urlsplit(s["url"]).netloc and re.search(s["link"], at.path)
-               for s in sources["watch"])
-
-
-def save(con, data_dir: Path, item: dict, now: datetime, reference: bool = False) -> str:
-    """Store one document if it is about GLP-1 drugs. Returns what happened."""
+def save(con, data_dir: Path, item: dict, now: datetime) -> str:
+    """Store one document if it is about medicines. Returns what happened."""
     text = "\n".join(item["pages"])
     if not RELEVANT.search(f"{item['title']}\n{text}"):
         return "not relevant"
@@ -233,9 +216,9 @@ def save(con, data_dir: Path, item: dict, now: datetime, reference: bool = False
     published = item.get("published") or find_date(item["pages"][0][:1500])
     con.execute("begin")
     con.execute("update docs.documents set is_current = false where url = ?", [item["url"]])
-    con.execute("insert into docs.documents values (?, ?, ?, ?, ?, ?, ?, ?, true, ?)",
+    con.execute("insert into docs.documents values (?, ?, ?, ?, ?, ?, ?, ?, true)",
                 [doc_id, item["state"], item["title"], item["url"], published,
-                 str(file.relative_to(data_dir)), sha, now, reference])
+                 str(file.relative_to(data_dir)), sha, now])
     con.executemany("insert into docs.pages values (?, ?, ?)",
                     [[doc_id, i, t] for i, t in enumerate(item["pages"], 1)])
     con.execute("commit")
@@ -243,40 +226,34 @@ def save(con, data_dir: Path, item: dict, now: datetime, reference: bool = False
 
 
 def match_flags(con) -> None:
-    """Link each flagged number to documents from its state and time that could explain it."""
+    """Link each flagged number to notices from its state and time that name the drug."""
     con.execute(r"""
         create or replace table docs.flag_documents as
-        with flagged as (
-            select distinct f.state, f.drug, f.quarter_start, f.quarter, g.brand, g.ingredient, g.primary_use
-            from main.flags f join main.glp1_drugs g using (drug)
-        ),
+        with flagged as (select distinct state, drug, quarter_start, quarter from main.flags),
         texts as (
-            select d.*, string_agg(p.text, ' ' order by p.page) as body
+            select d.doc_id, d.state, d.published, lower(d.title) as title,
+                   lower(string_agg(p.text, ' ' order by p.page)) as body
             from docs.documents d join docs.pages p using (doc_id)
-            where d.is_current and not d.is_reference group by all
+            where d.is_current group by all
         ),
         scored as (
-            select f.state, f.drug, f.quarter_start, f.quarter, t.doc_id,
-                max(20 * regexp_matches(t.title || ' ' || left(t.body, 400), '(?i)glp-?\s?1|obesity|weight|' || f.brand)::int
-                    + 10 * contains(lower(t.body), lower(f.brand))::int
-                    + 5 * contains(lower(t.body), split_part(f.ingredient, ' ', 1))::int
-                    + 5 * (f.primary_use = 'weight loss' and regexp_matches(t.body, '(?i)obesity|weight'))::int
-                    + least(10, len(regexp_extract_all(t.body, '(?i)glp-?\s?1')))) as relevance,
-                any_value(t.published) as published
+            select f.*, t.doc_id,
+                20 * contains(t.title, lower(f.drug))::int
+                    + least(10, len(string_split(t.body, lower(f.drug))) - 1)
+                    -- notices from around the start of a quarter explain it best: older ones are stale,
+                    -- and later ones can't be the cause of a change that had already happened
+                    + 15 * (t.published between f.quarter_start - interval 90 day
+                                            and f.quarter_start + interval 45 day)::int as score
             from flagged f
             join texts t on t.state = f.state
                 -- notices come out before a change, so look back two quarters
                 and t.published between f.quarter_start - interval 6 month
                                     and f.quarter_start + interval 3 month - interval 1 day
-            group by all
+                and contains(t.body, lower(f.drug))
+                and regexp_matches(t.body, '\b' || regexp_escape(lower(f.drug)) || '\b')
         )
-        select state, drug, quarter_start, quarter, doc_id,
-            -- notices from around the start of a quarter explain it best: older ones are stale,
-            -- and later ones can't be the cause of a change that had already happened
-            relevance + 15 * (published between quarter_start - interval 90 day
-                                            and quarter_start + interval 45 day)::int as score,
-            row_number() over (partition by state, drug, quarter_start order by score desc, doc_id) as rank
-        from scored where relevance >= 6""")
+        select *, row_number() over (partition by state, drug, quarter_start order by score desc, doc_id) as rank
+        from scored""")
 
 
 def search_documents(con, words: list[str], state: str | None = None,
@@ -289,19 +266,19 @@ def search_documents(con, words: list[str], state: str | None = None,
                 list_sum(list_transform(?::varchar[], lambda w:
                     least(5, len(string_split(lower(p.text), lower(w))) - 1))) as mentions
             from docs.pages p)
-        select d.doc_id, d.state, d.title, d.published, d.url, h.page, h.text, d.is_reference
+        select d.doc_id, d.state, d.title, d.published, d.url, h.page, h.text
         from hits h join docs.documents d using (doc_id)
         where d.is_current and h.matched > 0
             and (?::varchar is null or d.state = ?)
             and (?::date is null or d.published >= ?) and (?::date is null or d.published <= ?)
         order by h.matched desc, h.mentions desc, d.published desc, h.page limit ?""",
         [words, words, state, state, start, start, end, end, limit]).fetchall()
-    keys = ("doc_id", "state", "title", "published", "url", "page", "text", "is_reference")
+    keys = ("doc_id", "state", "title", "published", "url", "page", "text")
     return [dict(zip(keys, r)) for r in rows]
 
 
 def collect(con, data_dir: Path, sources: dict | None = None, suffix: str = ".gov", delay: float = 1.0) -> dict:
-    """Read every state's list, save what's relevant and match it to the flags."""
+    """Read every notice page, save what's relevant and match it to the flags."""
     sources = sources or json.loads(SOURCES.read_text())
     now, since = datetime.now(timezone.utc), date.fromisoformat(sources["since"])
     create_tables(con)
@@ -309,7 +286,7 @@ def collect(con, data_dir: Path, sources: dict | None = None, suffix: str = ".go
     # Retry failures every run. Check saved notices for changes once a week.
     seen = con.execute("select url, state, title, published, status, checked_at from docs.links").fetchall()
     due = now - timedelta(days=RECHECK_DAYS)
-    work = [("list", w) for w in sources["watch"]]
+    work = [("list", w) for w in sources["notices"]]
     work += [("notice", {"url": u, "state": st, "title": t, "published": p}) for u, st, t, p, status, at in seen
              if status == "failed" or (status == "saved" and at <= due)]
 
@@ -331,14 +308,14 @@ def collect(con, data_dir: Path, sources: dict | None = None, suffix: str = ".go
                                 [item["url"], item["state"], "failed" if "error" in item else "ok",
                                  item.get("error") or f"{item['new_links']} new links", now])
                     continue
-                status = "failed" if "error" in item else "skipped"
+                status = "failed"
                 if "pages" in item:
-                    outcome = save(con, data_dir, item, now, is_reference(item["url"], sources))
+                    outcome = save(con, data_dir, item, now)
                     saved += outcome == "saved"
                     status = "not relevant" if outcome == "not relevant" else "saved"
                 con.execute("insert or replace into docs.links values (?, ?, ?, ?, ?, ?, ?)",
                             [item["url"], item["state"], item["title"], item.get("published"), status,
-                             item.get("error") or item.get("skipped"), now])
+                             item.get("error"), now])
     match_flags(con)
     return {"saved": saved, "total": con.execute(
         "select count(*) from docs.documents where is_current").fetchone()[0]}

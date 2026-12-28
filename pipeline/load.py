@@ -17,6 +17,10 @@ def connect(data_dir: Path) -> duckdb.DuckDBPyConnection:
         cols = ", ".join(f"{snake(c)} varchar" for c in columns)
         con.execute(f"create table if not exists raw.{kind} (dataset varchar, version_id varchar, {cols})")
     con.execute("""
+        create table if not exists raw.drug_list (
+            state varchar, effective date, url varchar, drug_type varchar, drug_class varchar,
+            note varchar, drug varchar, form varchar, status varchar)""")
+    con.execute("""
         create table if not exists ops.file_versions (
             dataset varchar, kind varchar, version_id varchar, sha256 varchar,
             path varchar, url varchar, last_modified varchar, bytes bigint,

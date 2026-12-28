@@ -2,6 +2,8 @@
 
 Two agents that audit and explain Medicaid drug spending data. The first works out whether an unusual number is a data error or a real change. The second gives insights only on the numbers the first has approved.
 
+It covers every drug Illinois Medicaid pays for. No drug is singled out: each report leads with whatever moved most that quarter.
+
 > **Status:** the pipeline, metrics, SQL checks and document library are built. The test cases, agents and report page are not; see [Phases](#phases).
 
 ## Why
@@ -37,7 +39,7 @@ flowchart TD
 3. **Metrics:** build the metrics in dbt.
 4. **SQL checks:** flag odd numbers. Flagged numbers are held immediately. See [Checks](#checks).
 5. **Collect documents:** code checks official sites for new notices, saves the relevant ones and matches them to the flags. See [Document library](#document-library).
-6. **Audit agent:** starts only when the pipeline has completed, and reviews Illinois only, to keep costs low. Other states' held numbers stay out of the comparisons. Code groups related flags into cases and gathers the basic evidence. The agent investigates each case with SQL first, then the document library, and searches online only as a last resort. Every flagged number gets its own result: real change (approved), data error or unclear.
+6. **Audit agent:** starts only when the pipeline has completed, and reviews Illinois only, to keep costs low. Other states' held numbers stay out of the comparisons. Code groups related flags into cases and gathers the basic evidence. When a whole state is held for one reason, that is one case, not hundreds. The agent investigates each case with SQL first, then the document library, and searches online only as a last resort. Every flagged number gets its own result: real change (approved), data error or unclear.
 7. **Insight agent:** tells the story behind the approved numbers, cites its sources and recommends next steps.
 
 **The gate:** approval is per number, so one bad state doesn't block the rest. Numbers with no flags are approved automatically. The insight agent can read only the table of approved numbers. If the pipeline fails, neither agent starts.
@@ -65,11 +67,13 @@ python3.11 -m venv .venv
 .venv/bin/python -m pipeline.run
 ```
 
-A run downloads only files that changed, keeps every version in `data/raw/`, and builds the results in `data/audit.duckdb`. The first run also reads Illinois's notices and drug lists, which takes about half a minute. Add `--skip-download` to stay offline and use what is already saved. Run the tests with `.venv/bin/python -m pytest`.
+A run downloads only files that changed, keeps every version in `data/raw/`, and builds the results in `data/audit.duckdb`. The first run also reads Illinois's notices, one page per second, which takes over a minute. Later runs take about 10 seconds when nothing has changed. Add `--skip-download` to stay offline and use what is already saved. Run the tests with `.venv/bin/python -m pytest`.
 
 | Table | What it holds |
 |---|---|
-| `metrics_state_drug_quarter` | The core metrics and comparisons. State `XX` is the national total; don't add it to the states |
+| `dashboard_summary` | Everything the dashboard draws for Illinois: the state total, each drug type and each drug, ranked by spend, increase and decrease |
+| `metrics_state_drug_quarter` | The core metrics and comparisons, by state, drug and quarter |
+| `drug_status` | Whether Illinois prefers each drug, and when that changed, with a link to the list |
 | `flags` | Odd numbers, with the cause suggested by simple rules |
 | `number_status` | The gate: approved, held, or hidden by CMS |
 | `revisions` | Changes between file versions (empty until CMS revises a file) |
@@ -79,8 +83,8 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 
 | Folder | What it holds |
 |---|---|
-| `pipeline/` | Download, load, health check, document library and the run command |
-| `dbt/` | Metrics, SQL checks and the GLP-1 drug list. Check thresholds are in `dbt_project.yml` |
+| `pipeline/` | Download, load, health check, drug lists, document library and the run command |
+| `dbt/` | Drug names and types, metrics and SQL checks. Limits are in `dbt_project.yml` |
 | `tests/` | Planted errors and damaged files |
 | `notes/` | What we learned about the data |
 
@@ -100,7 +104,7 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 - It doesn't see the cause suggested by the simple rules, or the list of known oddities in the notes.
 - An approval expires if CMS changes the number.
 - It looks for a cause in a fixed order, enforced by code:
-  1. **The data.** If the numbers show an error, it stops there.
+  1. **The data**, including the drug's status on the state's drug list. If the numbers show an error, it stops there.
   2. **Saved notices** in the document library, which cost nothing to search.
   3. **Online search**, only if the case would otherwise be unclear and the missing piece is a policy or event. Official sites only, at most two searches per case. Pages it uses are saved to the library and reused.
 - A web page can't get a number approved by itself. The data has to agree.
@@ -108,9 +112,21 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 
 ### Models
 
-Both agents start on Claude Haiku 5.5, with the model name kept in a setting. At a rough estimate of one cent per case, a run on the latest quarter costs under $1.
+The audit agent uses a **model cascade**: a cheap model takes every case, and only the doubtful ones move up to a stronger model.
 
-If scoring shows Haiku isn't enough, doubtful cases move up to a stronger model. Code decides which ones:
+```mermaid
+flowchart LR
+    A[Every case] --> B[Claude Haiku 5.5]
+    B --> C{Code checks the result}
+    C -->|holds up| D[Result recorded]
+    C -->|doubtful| E[Stronger model]
+    C -->|a document is missing| R[Human review]
+    E --> F{Code checks again}
+    F -->|holds up| D
+    F -->|doubtful| R
+```
+
+Code decides which cases move up, because a weak model can be sure of a wrong answer. A case moves up when:
 - the evidence fails the code checks
 - the agent and the simple rules disagree
 - the number to approve is very large (over $5 million to start)
@@ -118,37 +134,52 @@ If scoring shows Haiku isn't enough, doubtful cases move up to a stronger model.
 
 A case that is unclear because a document is missing goes to a person, since a stronger model would lack the same document.
 
-Fine-tuning is not planned: there are too few examples, and Haiku already costs very little.
+Each run has a spending limit. Cases are reviewed from the largest dollars down, so if the limit is reached, only the smallest are left, and they stay held.
+
+**Rough cost of a run**, to be replaced with measured figures. A typical quarter has about 80 Illinois cases, and this assumes 20 of them move up:
+
+| Setup | Cost |
+|---|---|
+| Haiku alone | about $1 |
+| Haiku, then Claude Sonnet 5.6 | about $5 to $6 |
+| Haiku, then Claude Opus 5.6 | about $10 to $11 |
+
+Model names are settings. The stronger model and the spending limit are not chosen yet. The insight agent makes only a few calls per run and also starts on Haiku. Fine-tuning is not planned.
 
 ## Data
 
-Checked on December 27, 2026:
+Checked on December 28, 2026:
 
 | Source | Coverage | Used for |
 |---|---|---|
 | [State Drug Utilization Data](https://data.medicaid.gov) (CMS) | 2024 to Q2 2026, about 13.2 million rows | Spend, units and prescriptions |
 | [National Average Drug Acquisition Cost](https://data.medicaid.gov) (CMS) | Weekly, 2024 to 2026 | Comparing price per unit |
+| [Medicaid drug products](https://data.medicaid.gov) (CMS) | Every quarter, 2014 to Q3 2026 | Full drug names, because spending files cut them to 10 characters |
 | [Medicaid and CHIP enrollment](https://data.medicaid.gov) (CMS) | Monthly, 2013 to August 2026; no Puerto Rico | Telling lower use from fewer people enrolled |
 | [Illinois public notices](https://hfs.illinois.gov/info/legal/publicnotices.html) | From January 2025 | Document library |
-| [Illinois Preferred Drug Lists](https://hfs.illinois.gov/medicalproviders/pharmacy/preferred.html) | Every version since March 2025 | Which drugs Illinois prefers, and when that changed |
+| [Illinois Preferred Drug Lists](https://hfs.illinois.gov/medicalproviders/pharmacy/preferred.html) | 13 versions since March 2025, as spreadsheets | Each drug's type, whether Illinois prefers it, and when that changed |
 
 Each spending row is one state, drug code, quarter and payment type (fee-for-service or managed care). The data covers the 50 states, DC and Puerto Rico; state code `XX` is the national total, not a state.
 
-**Scope:** GLP-1 drugs. The dashboard focuses on **Illinois**, with all other states as the comparison. All states track Illinois more closely than its neighbors do: the average gap in quarterly GLP-1 prescription changes is 2.8 points, against 4.2 for neighboring states. Documents are collected for Illinois only; the other states supply numbers.
+**Scope:** all drugs, with **Illinois** as the focus and every other state as the comparison. All states track Illinois more closely than its neighbors do: the average gap in quarterly drug spending changes is 2.1 points, against 3.5 for neighboring states. Notices and drug lists are collected for Illinois only.
+
+**Which drugs appear by name:** any drug that reached $100,000 in some quarter in Illinois, 797 today. The rest are added up as "All other drugs", so totals are always complete. A new drug joins by itself once it is large enough.
+
+**Drug names and types** come from the state's drug list and the CMS product file, never from a list kept by hand. Different strengths and pack sizes count as one drug. Drugs the list doesn't cover, about 10% of spending, are grouped as "Not on the state's drug list".
 
 ### Document library
 
 This is the retrieval (RAG) part of the project. Code fills the library before the audit agent starts, so every run uses the same documents and every citation points to a saved copy.
 
-1. **Find:** on every run, the script reads Illinois's official notice and drug list pages and opens new notices that look related to drugs or coverage. Nothing is picked by hand.
-2. **Check:** it keeps a notice only if the text is about GLP-1 drugs or weight-loss coverage.
+1. **Find:** on every run, the script reads Illinois's official notice pages and opens every new notice. Nothing is picked by hand.
+2. **Check:** it keeps a notice only if the text is about medicines or pharmacies, whichever drug it names.
 3. **Store:** the file is saved, and its text goes into DuckDB page by page with the state, date and link. If a notice's text changes, both versions are kept.
-4. **Match:** each flag is linked to notices from the same state, published from two quarters before the flagged quarter to its end.
-5. **Search:** the agent can search by keyword, state and date. Drug lists can be searched too, but they are never matched to flags: a list names every drug, so it would seem to explain everything. A vector database isn't needed for so few documents.
+4. **Match:** each flag is linked to notices that name the drug, from the same state, published from two quarters before the flagged quarter to its end.
+5. **Search:** the agent can search by keyword, state and date. A vector database isn't needed for so few documents.
 
-The pages are set in `pipeline/sources.json`, so another state can be added with one line.
+The pages are set in `pipeline/sources.json`.
 
-**What it holds now:** 13 versions of Illinois's drug list. Illinois's public notices since January 2025 include nothing about GLP-1 drugs, so no notice explains any of its flags yet.
+**What it holds now:** 6 notices, on topics such as pharmacist services and hospital payment for high-cost drugs. None names a flagged drug, so no notice explains a flag yet. The drug lists are kept as data, not as documents: they answer "is this drug preferred, and since when?" with a lookup.
 
 Only `.gov` sites are used, one page per second, following each site's `robots.txt`. A site that refuses scripts is not worked around. Each run reports how many held Illinois numbers have a matching notice, and which pages failed.
 
@@ -175,9 +206,9 @@ If the library has nothing, the audit agent may run a limited online search (pla
 | Hidden row share | Hidden rows ÷ all rows, by state and quarter | Whether a drop may come from hidden values |
 | Revision size | Change in a number between two file versions | How much CMS revised it |
 
-Ratios are calculated from totals, not by averaging the ratios of individual drugs. Units differ between drugs (milliliters, tablets), so price per unit is compared only among drugs measured the same way.
+Ratios are calculated from totals, not by averaging the ratios of individual drugs. Price per unit and units per prescription are blank when a drug is sold in different units, such as tablets and milliliters.
 
-**Comparisons:** last quarter, same quarter last year (from Q1 2025), before and after an event, other states, and the national average cost.
+**Comparisons:** last quarter, same quarter last year (from Q1 2025), before and after an event, the typical state (the median of all others), and the national average cost.
 
 **Later:** managed care share of spend.
 
@@ -198,25 +229,27 @@ Three layers, from the whole file down to single numbers. Limits are starting po
 | Malformed drug codes, negative or blank amounts, duplicate rows, or bad national prices | Recorded |
 | A state's enrollment is 0 or moves more than 20% in a month | Recorded |
 
-**2. Number checks** (`dbt/models/marts/flags.sql`, GLP-1 drugs). Any flag holds the number.
+**2. Number checks** (`dbt/models/marts/flags.sql`, all followed drugs). Any flag holds the number.
 
 | Check | A number is held when |
 |---|---|
 | `invalid_values` | It includes a negative, blank or duplicate row, parts that don't add up, or spending without units or prescriptions |
 | `zero_spend` | It includes a row with prescriptions but $0 of spending |
-| `cost_per_prescription` | A prescription costs under $100 or over $3,000 |
-| `price_vs_nadac` | Price is more than 25% from the national average cost |
+| `cost_per_prescription` | A prescription costs over 3 times, or under a third of, what it does in the typical state |
+| `price_vs_nadac` | Price is more than 25% from the national average cost, and more than 25% from what the typical state pays against it |
 | `units_per_prescription` | Quantity is more than 40% from the typical state |
-| `spend_change` | Spending moved more than 50% and at least $250,000 from last quarter |
-| `spend_from_nothing` | Spending of $250,000 or more follows a quarter with none visible |
-| `price_change` | The price of the same products moved more than 15% |
-| `hidden_rows` | The share of hidden rows rose by more than 30 points |
+| `spend_change` | Spending moved more than 50% from last quarter, or by at least 0.5% of everything the state spends on drugs |
+| `spend_from_nothing` | Spending follows a quarter with none visible |
+| `price_change` | The price of the same products moved more than 15%, and by 15 points more or less than in the typical state |
+| `hidden_rows` | The share of hidden rows rose by more than 30 points while spending fell |
 | `state_prescriptions` | The state's prescriptions for all drugs rose or fell more than 15%. Holds every number in the state with spending this quarter or last |
 | `revision` | CMS revised it by more than 10% |
 
-The price, quantity, hidden-row and revision checks skip numbers under $100,000. `price_vs_nadac` and `units_per_prescription` judge size by what the drugs would normally cost, so a price that is far too low can't hide a number from them.
+No limit is tied to a particular drug: each drug is judged against its own past and its own price in other states. If fewer than 10 states report a drug, the typical state isn't trusted, and the price checks rely on the national cost and the drug's past alone.
 
-**3. Build tests** (`dbt/tests/`). The run fails if spending is lost between the raw files and the metrics, a number or flag appears twice, or price and volume effects don't add up to the change. A new GLP-1 drug code that isn't in the drug list gives a warning.
+Amounts under $250,000 are skipped, except by `invalid_values`, `zero_spend` and `state_prescriptions`. The price and quantity checks judge size by what the drugs would normally cost, so a price that is far too low can't hide a number from them.
+
+**3. Build tests** (`dbt/tests/`). The run fails if spending is lost between the raw files, the metrics and the dashboard, a drug code has two names or a drug has two types, a number or flag appears twice, or price and volume effects don't add up to the change.
 
 ## What it delivers
 
@@ -232,22 +265,27 @@ What needs fixing or attention, sorted by dollars affected. Each finding has a c
 
 ### 2. Dashboard
 
-Shows Illinois in the latest quarter with at least 90% of its spend approved. Q2 2026 is held for now, because prescriptions for all drugs fell 29%, so the charts run through Q1 2026 and the Q2 problem leads the error report. The share of spend approved is always visible, so a partial total isn't mistaken for the full one.
+**The layout never changes; the data fills it.** Charts pick drugs by rank, such as "largest increase", never by name. If diabetes drugs lead this quarter and something else leads the next, the same charts show it.
 
 | Chart | Question it answers |
 |---|---|
 | Headline numbers with change from last quarter and last year | Where do things stand? |
-| Line chart of spend by quarter, with events marked | What is the trend, and when did it change? |
-| Waterfall from last quarter to this one: price effect, volume effect | Why did spending move? |
-| Illinois against the typical state, by drug | Is it just Illinois, or everywhere? |
-| Line chart of price per unit against the national average cost | Is the price itself unusual? |
+| Line chart of total spend by quarter, against the typical state | What is the trend? |
+| Bars of spend by drug type | Where does the money go? |
+| Largest increases and decreases by drug, over a year | What is driving the change? |
+| Waterfall from last quarter to this one: price effect, volume effect | Is it price or use? |
+| The biggest movers in Illinois against the typical state | Is it just Illinois, or everywhere? |
 | Stacked bars of spend approved, held and in review | How much can be trusted? |
+
+It shows the latest quarter with at least 90% of Illinois's spend approved after the audit. The share approved is always visible, so a partial total isn't mistaken for the full one.
+
+**Where that stands, before any audit:** Q1 2026 is 89.2% approved, so clearing a few of its 79 held numbers would pass it. Q2 2026 is fully held, because prescriptions for all drugs fell 29%. That problem would lead the error report.
 
 ### 3. Story and recommendations
 
 Shown below the dashboard. The insight agent should add what the charts can't show, not repeat them:
 
-1. **What changed:** the one or two changes that matter most
+1. **What changed:** the one or two changes that matter most, whichever drugs they involve
 2. **Why:** the likely cause, linking numbers to official documents
 3. **How it compares:** whether other states or drugs moved the same way
 4. **What it means:** why the reader should care
@@ -262,7 +300,7 @@ Figures are calculated in SQL, not by the agent. Every claim about a cause cites
 | Type | Cases | Correct answer |
 |---|---|---|
 | Errors planted in a copy of the data | 15 | Data error, with the right cause |
-| Real changes: Illinois's own flagged changes before Q2 2026, such as generic liraglutide replacing Victoza. Each is checked against the data before it goes in the answer key | 8 | Real change |
+| Real changes: Illinois's own flagged changes before Q2 2026, across different types of drugs. Each is checked against the data before it goes in the answer key | 8 | Real change |
 | Cases without enough evidence | 5 | Unclear |
 
 Numbers that CMS later revises are added as they appear. Cases are labeled by difficulty, and results are shown for each level:
@@ -282,7 +320,7 @@ Numbers that CMS later revises are added as they appear. Cases are labeled by di
 | False alarms | Real changes it called errors | Under 10% |
 | Sent to a person | Work left for the reviewer | Lower, if the scores above hold |
 | Evidence holds up | Code reruns its queries and gets the same figures | 100% |
-| Cost per case | Total cost ÷ cases | About 1 cent on Haiku |
+| Cost per case | Total cost ÷ cases, and the share that moved up | About 1 cent on Haiku |
 
 Bad approvals matter most, because an approved error ends up in the insights. Scores are reported separately, not blended into one.
 
@@ -293,15 +331,17 @@ Bad approvals matter most, because an approved error ends up in the insights. Sc
 1. Simple SQL rules that name a cause
 2. Haiku without documents
 3. Haiku with official documents
-4. Haiku with documents, doubtful cases sent to a stronger model
+4. The cascade: Haiku with documents, doubtful cases sent to a stronger model
+
+The cascade has to earn its cost: it stays only if it approves fewer errors or gets more causes right than Haiku alone.
 
 **Insight checks:** every figure is correct, the cited source supports the claim, the story adds something the charts don't show, and the recommendation follows from the evidence.
 
 ## Phases
 
 - [x] **1. Pipeline:** load the CMS files, build the metrics and flag odd numbers
-- [x] **2. Document library:** save, check, match and search official notices; add enrollment. Fully automatic for Illinois's public notices and drug lists
+- [x] **2. Document library:** save, check, match and search official notices; add enrollment and the state's drug lists. Fully automatic
 - [ ] **3. Test cases and scoring:** the 28 cases, the demo copy with planted errors, the hidden answer key and the scoring script
-- [ ] **4. Audit agent:** build it on Haiku, score it with and without documents, add the limited online search, and add the stronger model only if needed
+- [ ] **4. Audit agent:** build it on Haiku, score it with and without documents, add the limited online search, then add the cascade and score it against Haiku alone
 - [ ] **5. Insight agent and HTML page:** error report, dashboard, story and recommendations
 - [ ] **6. Demo:** plant errors, run everything on the latest quarter and reveal the answer key

@@ -8,5 +8,4 @@ select
          else 'approved' end as status
 from {{ ref('metrics_state_drug_quarter') }} m
 left join {{ ref('flags') }} f using (state, drug, quarter_start)
-where not m.is_national
 group by m.state, m.drug, m.quarter_start, m.quarter, m.spend
