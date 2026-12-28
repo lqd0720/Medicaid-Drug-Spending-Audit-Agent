@@ -222,10 +222,10 @@ Three layers, from the whole file down to single numbers. Limits are starting po
 | `spend_from_nothing` | Spending of $250,000 or more follows a quarter with none visible |
 | `price_change` | The price of the same products moved more than 15% |
 | `hidden_rows` | The share of hidden rows rose by more than 30 points |
-| `state_prescriptions` | The state's prescriptions for all drugs rose or fell more than 15%. Holds all of the state's numbers |
+| `state_prescriptions` | The state's prescriptions for all drugs rose or fell more than 15%. Holds every number in the state with spending this quarter or last |
 | `revision` | CMS revised it by more than 10% |
 
-The price, quantity, hidden-row and revision checks skip numbers under $100,000. Price and quantity checks judge size by what the drugs would normally cost, so a price that is far too low can't hide a number from the check.
+The price, quantity, hidden-row and revision checks skip numbers under $100,000. `price_vs_nadac` and `units_per_prescription` judge size by what the drugs would normally cost, so a price that is far too low can't hide a number from them.
 
 **3. Build tests** (`dbt/tests/`). The run fails if spending is lost between the raw files and the metrics, a number or flag appears twice, or price and volume effects don't add up to the change. A new GLP-1 drug code that isn't in the drug list gives a warning.
 

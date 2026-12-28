@@ -12,16 +12,15 @@ class Dataset:
     name: str
     kind: str  # which raw table it loads into
     catalog_id: str
-    year: int | None = None
 
 
 DATASETS = [
-    Dataset("sdud_2024", "sdud", "61729e5a-7aa8-448c-8903-ba3e0cd0ea3c", 2024),
-    Dataset("sdud_2025", "sdud", "158a1baa-5506-400a-8ec3-97756f0b0536", 2025),
-    Dataset("sdud_2026", "sdud", "2957a7f9-9a15-453e-9afd-3bbdcbac8fd3", 2026),
-    Dataset("nadac_2024", "nadac", "99315a95-37ac-4eee-946a-3c523b4c481e", 2024),
-    Dataset("nadac_2025", "nadac", "f38d0706-1239-442c-a3cc-40ef1b686ac0", 2025),
-    Dataset("nadac_2026", "nadac", "fbb83258-11c7-47f5-8b18-5f8e79f7e704", 2026),
+    Dataset("sdud_2024", "sdud", "61729e5a-7aa8-448c-8903-ba3e0cd0ea3c"),
+    Dataset("sdud_2025", "sdud", "158a1baa-5506-400a-8ec3-97756f0b0536"),
+    Dataset("sdud_2026", "sdud", "2957a7f9-9a15-453e-9afd-3bbdcbac8fd3"),
+    Dataset("nadac_2024", "nadac", "99315a95-37ac-4eee-946a-3c523b4c481e"),
+    Dataset("nadac_2025", "nadac", "f38d0706-1239-442c-a3cc-40ef1b686ac0"),
+    Dataset("nadac_2026", "nadac", "fbb83258-11c7-47f5-8b18-5f8e79f7e704"),
     Dataset("drug_products", "drug_products", "0ad65fe5-3ad3-5d79-a3f9-7893ded7963a"),
     Dataset("enrollment", "enrollment", "6165f45b-ca93-5bb5-9d06-db29c692a360"),
 ]
