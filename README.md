@@ -98,7 +98,7 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 | Document collector (code) | Finds and saves official documents that may explain it |
 | Audit agent | Investigates, decides the likely cause and writes the error report |
 | Insight agent | Tells the story behind approved numbers and recommends next steps |
-| Human reviewer | Settles the unclear cases with a short command |
+| Human reviewer | Settles the doubtful cases with a short command |
 
 **Rules for the audit agent**
 - It can read the data but not change it. Only code updates a number's status.
@@ -114,39 +114,35 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 
 ### Models
 
-The audit agent uses a **model cascade**: a cheap model takes every case, and only the doubtful ones move up to a stronger model.
+The audit agent uses a **model cascade** with a deliberately thin top layer. Claude Haiku 5.5 takes every case. **Doubtful cases go to a person by default**, and only a few go to Claude Sonnet 5.6 first. No other model is used.
 
 ```mermaid
 flowchart LR
     A[Every case] --> B[Claude Haiku 5.5]
     B --> C{Code checks the result}
     C -->|holds up| D[Result recorded]
-    C -->|doubtful| E[Stronger model]
-    C -->|a document is missing| R[Human review]
+    C -->|doubtful| R[Human review]
+    C -->|narrow exception, at most 5 per run| E[Claude Sonnet 5.6]
     E --> F{Code checks again}
     F -->|holds up| D
     F -->|doubtful| R
 ```
 
-Code decides which cases move up, because a weak model can be sure of a wrong answer. A case moves up when:
+**Straight to a person:**
 - the evidence fails the code checks
-- the agent and the simple rules name different causes (a rule that says "unclear" doesn't count)
-- the number to approve is very large (over $5 million to start)
-- the agent says unclear, and more analysis could settle it
+- the agent says unclear, or a document is missing
+- the number to approve is over $5 million, whatever the agent says
 
-A case that is unclear because a document is missing goes to a person, since a stronger model would lack the same document.
+**To Sonnet first**, only when all of these are true:
+- Haiku and the simple rules name different causes (a rule that says "unclear" doesn't count)
+- Haiku's evidence passed the code checks, so the disagreement is about judgment, not missing facts
+- it is among the 5 largest such cases in the run, by dollars; the rest go to a person
 
-Each run has a spending limit. Cases are reviewed from the largest dollars down, so if the limit is reached, only the smallest are left, and they stay held.
+Sonnet gets one try per case. Code makes these choices, never a model, because a weak model can be sure of a wrong answer.
 
-**Rough cost of a run**, to be replaced with measured figures. A typical quarter has about 80 Illinois cases. How many move up is unknown until it is measured:
+**Rough cost of a run**, to be replaced with measured figures: about $1 for 80 cases on Haiku, plus at most about $1.25 for 5 on Sonnet. Each run also has a spending limit. Cases are reviewed from the largest dollars down, so if the limit is reached, only the smallest are left, and they stay held.
 
-| Setup | If 20 cases move up | If every case moves up |
-|---|---|---|
-| Haiku alone | about $1 | |
-| Haiku, then Claude Sonnet 5.6 | about $6 | about $21 |
-| Haiku, then Claude Opus 5.6 | about $11 | about $41 |
-
-Model names are settings. The stronger model and the spending limit are not chosen yet. The insight agent makes only a few calls per run and also starts on Haiku. Fine-tuning is not planned.
+The insight agent makes only a few calls per run, on Haiku. Model names and limits are settings. Fine-tuning is not planned.
 
 ## Data
 
@@ -333,7 +329,7 @@ Bad approvals matter most, because an approved error ends up in the insights. Sc
 1. Simple SQL rules that name a cause
 2. Haiku without documents
 3. Haiku with official documents
-4. The cascade: Haiku with documents, doubtful cases sent to a stronger model
+4. The cascade: Haiku with documents, plus the thin Sonnet layer
 
 The last comparison shows what the cascade adds over Haiku alone: fewer bad approvals, more correct causes, and the extra cost.
 
@@ -344,6 +340,6 @@ The last comparison shows what the cascade adds over Haiku alone: fewer bad appr
 - [x] **1. Pipeline:** load the CMS files, build the metrics and flag odd numbers
 - [x] **2. Document library:** save, check, match and search official notices; add enrollment and the state's drug lists. Fully automatic
 - [ ] **3. Test cases and scoring:** the 28 cases, the demo copy with planted errors, the hidden answer key and the scoring script
-- [ ] **4. Audit agent:** build it on Haiku, score it with and without documents, add the limited online search, then add the cascade and score it against Haiku alone
+- [ ] **4. Audit agent:** build it on Haiku, score it with and without documents, add the limited online search, then add the thin Sonnet layer and score it against Haiku alone
 - [ ] **5. Insight agent and HTML page:** error report, dashboard, story and recommendations
 - [ ] **6. Demo:** plant errors, run everything on the latest quarter and reveal the answer key
