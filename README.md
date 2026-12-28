@@ -51,7 +51,9 @@ flowchart TD
 
 **Held numbers must not distort approved ones:**
 - A total is approved only if enough of the spend behind it is approved.
-- Comparisons use the same states in both periods.
+- A change counts as approved only if the number is approved in both quarters.
+- Held movement is always shown beside approved movement. The checks hold the biggest movers on purpose, so approved numbers alone can point the wrong way: in Q1 2026 they are up $8.9 million in a year, while reported spending fell $14.1 million.
+- The insight agent may say a total rose or fell only if the held changes, added together, are too small to turn it around, and the reported totals point the same way.
 - The insight agent is told what is held, but not the values.
 - When a person approves a held number, the insight agent runs again.
 
@@ -71,7 +73,7 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 
 | Table | What it holds |
 |---|---|
-| `dashboard_summary` | Everything the dashboard draws for Illinois: the state total, each drug type and each drug, ranked by spend, increase and decrease |
+| `dashboard_summary` | Everything the dashboard draws for Illinois: the state total, each drug type and each drug, with ranks. Each change is split into reported, approved and held |
 | `metrics_state_drug_quarter` | The core metrics and comparisons, by state, drug and quarter |
 | `drug_status` | Whether Illinois prefers each drug, and when that changed, with a link to the list |
 | `flags` | Odd numbers, with the cause suggested by simple rules |
@@ -128,7 +130,7 @@ flowchart LR
 
 Code decides which cases move up, because a weak model can be sure of a wrong answer. A case moves up when:
 - the evidence fails the code checks
-- the agent and the simple rules disagree
+- the agent and the simple rules name different causes (a rule that says "unclear" doesn't count)
 - the number to approve is very large (over $5 million to start)
 - the agent says unclear, and more analysis could settle it
 
@@ -136,13 +138,13 @@ A case that is unclear because a document is missing goes to a person, since a s
 
 Each run has a spending limit. Cases are reviewed from the largest dollars down, so if the limit is reached, only the smallest are left, and they stay held.
 
-**Rough cost of a run**, to be replaced with measured figures. A typical quarter has about 80 Illinois cases, and this assumes 20 of them move up:
+**Rough cost of a run**, to be replaced with measured figures. A typical quarter has about 80 Illinois cases. How many move up is unknown until it is measured:
 
-| Setup | Cost |
-|---|---|
-| Haiku alone | about $1 |
-| Haiku, then Claude Sonnet 5.6 | about $5 to $6 |
-| Haiku, then Claude Opus 5.6 | about $10 to $11 |
+| Setup | If 20 cases move up | If every case moves up |
+|---|---|---|
+| Haiku alone | about $1 | |
+| Haiku, then Claude Sonnet 5.6 | about $6 | about $21 |
+| Haiku, then Claude Opus 5.6 | about $11 | about $41 |
 
 Model names are settings. The stronger model and the spending limit are not chosen yet. The insight agent makes only a few calls per run and also starts on Haiku. Fine-tuning is not planned.
 
@@ -272,8 +274,8 @@ What needs fixing or attention, sorted by dollars affected. Each finding has a c
 | Headline numbers with change from last quarter and last year | Where do things stand? |
 | Line chart of total spend by quarter, against the typical state | What is the trend? |
 | Bars of spend by drug type | Where does the money go? |
-| Largest increases and decreases by drug, over a year | What is driving the change? |
-| Waterfall from last quarter to this one: price effect, volume effect | Is it price or use? |
+| Largest increases and decreases by drug, over a year, with held changes listed beside them | What is driving the change? |
+| Waterfall from last quarter to this one: price effect, volume effect, still in review | Is it price or use? |
 | The biggest movers in Illinois against the typical state | Is it just Illinois, or everywhere? |
 | Stacked bars of spend approved, held and in review | How much can be trusted? |
 
@@ -333,7 +335,7 @@ Bad approvals matter most, because an approved error ends up in the insights. Sc
 3. Haiku with official documents
 4. The cascade: Haiku with documents, doubtful cases sent to a stronger model
 
-The cascade has to earn its cost: it stays only if it approves fewer errors or gets more causes right than Haiku alone.
+The last comparison shows what the cascade adds over Haiku alone: fewer bad approvals, more correct causes, and the extra cost.
 
 **Insight checks:** every figure is correct, the cited source supports the claim, the story adds something the charts don't show, and the recommendation follows from the evidence.
 

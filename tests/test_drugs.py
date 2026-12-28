@@ -86,3 +86,32 @@ def test_types_status_changes_and_dashboard(cms):
         assert q("select distinct state from dashboard_summary") == [("IL",)]
         assert q("""select name from dashboard_summary
                     where level = 'drug' and quarter = '2026-Q1' and rank_by_spend = 1""") == [("Bigpill",)]
+
+
+def test_a_held_fall_cannot_turn_into_a_rise(cms):
+    """The largest drug falls and is held, a small one rises and is approved. Illinois is down, not up."""
+    for row in cms.rows["sdud_2026"]:
+        change = {"88888000001": 0.9, "00169413013": 1.2}.get(row[2]) if row[1] == "IL" else None
+        if change:
+            row[10], row[11] = f"{float(row[10]) * change:.3f}", str(round(int(row[11]) * change))
+            row[12] = row[13] = f"{float(row[12]) * change:.2f}"
+    cms.publish()
+    run(cms.dir, download=False)
+    with duckdb.connect(str(cms.dir / "audit.duckdb"), read_only=True) as con:
+        q = lambda p, quarter: con.execute(f"""
+            select change_from_last_{p}::double, held_change_from_last_{p}::double, reported_change_from_last_{p}::double,
+                last_{p}_direction_is_clear, abs(price_effect + volume_effect - change_from_last_quarter) < 1
+            from dashboard_summary where level = 'state' and quarter = ?""", [quarter]).fetchone()
+        rise, fall = 192_000.0, -9_999_000.0
+        # The approved part alone says "up", so the direction is not clear.
+        assert q("quarter", "2026-Q1") == (rise, fall, rise + fall, False, True)
+        assert q("year", "2026-Q1") == (rise, fall, rise + fall, False, True)
+        # One quarter later the drug is steady, but its earlier quarter is still held.
+        assert con.execute("""select status from number_status
+            where state = 'IL' and drug = 'Bigpill' and quarter = '2026-Q2'""").fetchone() == ("approved",)
+        assert con.execute("""select change_from_last_quarter from dashboard_summary
+            where level = 'drug' and name = 'Bigpill' and quarter = '2026-Q2'""").fetchone() == (None,)
+        # Against last year both quarters are approved, so the fall counts and the direction is clear.
+        assert q("year", "2026-Q2") == (rise + fall, 0.0, rise + fall, True, True)
+        assert con.execute("""select name from dashboard_summary where level = 'drug'
+            and quarter = '2026-Q1' and rank_by_held_change = 1""").fetchone() == ("Bigpill",)
