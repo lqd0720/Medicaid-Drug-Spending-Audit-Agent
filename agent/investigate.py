@@ -2,6 +2,7 @@
 
 Whatever goes wrong (a refusal, a cut-off reply, a limit, no answer), the numbers stay held for a person.
 """
+import copy
 import json
 import threading
 from dataclasses import dataclass, field
@@ -196,10 +197,9 @@ def investigate(client, con, case_id: str, numbers: list[dict], budget: Budget, 
             answer = []
             for call in (b for b in reply.content if b.type == "tool_use"):
                 if call.name == "submit_findings":
-                    findings = call.input["findings"]
+                    findings = copy.deepcopy(call.input["findings"])  # the checks add to it; the message must stay as sent
                     problems = form_problems(case, findings)
-                    if not problems:
-                        problems = [f"{f['number']}: {p}" for f in findings for p in evidence_problems(con, case, f)]
+                    problems += [f"{f['number']}: {p}" for f in findings for p in evidence_problems(con, case, f)]
                     if not problems:
                         result.answers = decide(con, case, findings)
                         return result

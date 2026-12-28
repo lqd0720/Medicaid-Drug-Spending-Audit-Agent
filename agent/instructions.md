@@ -36,7 +36,7 @@ A number that has been odd in every quarter, or that jumps without a pattern, an
 
 # Evidence
 
-Support every decision except "unclear" with at least two figures. Each figure is one cell of a table: give the table, the label in its first column, the column name and the value as shown. Code looks up every figure again. If one doesn't match, your answer isn't used. Choose the figures that separate your explanation from the others.
+Support every decision except "unclear" with at least two figures. Each figure is one cell of a table: give the table, the label in its first column, the column name and the value as shown (nothing, for an empty cell). Code looks up every figure again. If one doesn't match, your answer isn't used. Choose the figures that separate your explanation from the others.
 
 Say only what the figures show. If you don't know why something happened, say so.
 

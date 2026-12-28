@@ -54,8 +54,16 @@ def test_known_answers_get_the_right_score():
     assert outcomes(key("unclear")) == {"sent to a person": 22, "missed by the checks": 1, "right": 5}
     # Calling everything an error raises false alarms, including on the number after a wrong quarter.
     assert outcomes(key("data error")) == {"right": 14, "false alarm": 9, "missed by the checks": 1, "overconfident": 4}
-    # No answers, or answers code can't read: everything stays held.
-    assert outcomes([]) == outcomes([a | {"cause": "because"} for a in key()]) == {"sent to a person": 27, "missed by the checks": 1}
+    # Answers code can't read: everything stays held.
+    assert outcomes([a | {"cause": "because"} for a in key()]) == {"sent to a person": 27, "missed by the checks": 1}
+
+
+def test_cases_that_were_not_asked_are_left_out():
+    some = [a for a in key() if a["case"] in sorted({a["case"] for a in key()})[:4]]
+    s = score(CASES, HELD, some)
+    assert (s["asked"], s["to_ask"], len(s["results"])) == (4, 27, 5)  # and the error no check flagged
+    assert s["cost"] == pytest.approx(0.01 * len(some) / 4) and "PARTIAL: only 4 of 27" in report(s)
+    assert "PARTIAL" not in report(score(CASES, HELD, key()))
 
 
 def test_right_verdict_with_the_wrong_cause_is_counted_apart():

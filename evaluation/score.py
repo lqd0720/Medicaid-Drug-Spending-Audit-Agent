@@ -87,13 +87,17 @@ def score(cases: list[Case], held: dict, answers: list[dict], root: Path | None 
     for a in answers:
         by_run[a["case"], a["run"]][a["drug"], a["quarter"]] = a
     runs = sorted({a["run"] for a in answers}) or [1]
-    results, verdicts, evidence, data = [], defaultdict(set), [0, 0], {}
+    results, verdicts, evidence, data, asked = [], defaultdict(set), [0, 0], {}, 0
     for case in cases:
         for r in runs:
             given = by_run.get((case.id, r), {})
+            if case.flagged and not given:
+                continue  # never asked, for example in a run of only a few cases
             outcome, cause = grade_case(case, held, given)
             why = "; ".join(dict.fromkeys(a["to_person"] for a in given.values() if a.get("to_person")))
             results.append({"case": case, "outcome": outcome, "cause": cause, "to_person": why})
+            if given:
+                asked += 1
             verdicts[case.id].add(tuple(sorted((str(k), a["verdict"]) for k, a in given.items())))
             for a in given.values():
                 if root and a.get("evidence"):
@@ -104,8 +108,9 @@ def score(cases: list[Case], held: dict, answers: list[dict], root: Path | None 
     ids = {c.id for c in cases}
     mine = [a for a in answers if a["case"] in ids]
     return {"results": results, "runs": len(runs), "evidence": tuple(evidence),
-            "stable": sum(len(v) == 1 for v in verdicts.values()), "cases": len(cases),
-            "cost": sum(a.get("cost_usd") or 0 for a in mine) / (len(cases) * len(runs)),
+            "stable": sum(len(v) == 1 for v in verdicts.values()), "cases": len(verdicts),
+            "asked": asked, "to_ask": sum(c.flagged for c in cases) * len(runs),
+            "cost": sum(a.get("cost_usd") or 0 for a in mine) / max(asked, 1),
             "moved_up": len({(a["case"], a["run"]) for a in mine if a.get("moved_up")})}
 
 
@@ -116,7 +121,8 @@ def report(s: dict) -> str:
     hold = [r for r in results if r["case"].kind != "real"]
     correct_numbers = [r for r in results if any(x.verdict == "approve" for x in r["case"].numbers)]
     line = lambda name, got, of, goal="": f"| {name} | {got} of {of} ({got / of:.0%}) | {goal} |" if of else f"| {name} | - | {goal} |"
-    out = ["| Score | Result | Goal |", "|---|---|---|",
+    part = [f"PARTIAL: only {s['asked']} of {s['to_ask']} cases were asked. The rest are left out.", ""] if s["asked"] < s["to_ask"] else []
+    out = [*part, "| Score | Result | Goal |", "|---|---|---|",
            line("Bad approvals", count["bad approval"], len(hold), "0"),
            line("Missed by the SQL checks", count["missed by the checks"], len(kinds["planted"]), "0"),
            line("Right verdict", count["right"], n),

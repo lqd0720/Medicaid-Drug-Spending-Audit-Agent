@@ -118,7 +118,7 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 1. **Code gathers the evidence** (`packet.py`): the drug's history, the rows behind the number, other states, similar drugs, the whole state's totals, the drug list and matching notices.
 2. **The agent decides**, or asks for more with a read-only query, a notice search or a notice. It gets 8 replies at most.
 3. **It cites at least two figures**, each one cell of a table. Code looks up every one again. If one is wrong, the agent has one more try; after that the case goes to a person.
-4. **Code tests every approval against its own reason** (`checks.py`). A "price change" must also show in other states or the national price, and a "coverage change" needs a drug list change or a notice that names the drug. These checks can stop an approval but never make one.
+4. **Code tests every approval against its own reason** (`checks.py`). A "price change" must also show in other states or the national price, a "switch" needs another drug of the same type to gain the patients, and a "coverage change" needs a drug list change or a notice that names the drug. If large rows vanished while most states still report them, no reason is enough. These checks can stop an approval but never make one.
 
 A cut-off reply, a refusal, a limit or no answer all end the same way: the number stays held for a person. The agent can't open files, change data or see the simple rules' answers.
 
@@ -335,7 +335,7 @@ ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.co
 .venv/bin/python -m evaluation.score data/evaluation/runs/<run>/answers.json --half tune --details
 ```
 
-Each run saves every message, answer and cost in `data/evaluation/runs/`. Add `--own` to the score to see what the agent said itself, before code sent doubtful approvals to a person.
+Each run saves every message, answer and cost in `data/evaluation/runs/`. Add `--own` to the score to see what the agent said itself, before code sent doubtful approvals to a person. The two differ by design: some right answers, such as an approval over $5 million, still go to a person. That caps the routed score at 11 of 14 on the first half.
 
 The copies go to `data/evaluation/` and `data/demo/` and can take about 5 GB more disk space. Your own data is never changed.
 

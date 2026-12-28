@@ -131,6 +131,12 @@ def test_evidence_that_does_not_match_is_never_used(con):
         result, service = ask(con, ("tool_use", use("submit_findings", findings=[finding(evidence=bad)])))
         assert result.answers == [] and "didn't hold up" in result.stopped and result.calls == 2, bad
         assert service.asked[1]["messages"][-1]["content"][0]["is_error"]  # it was told, and had one more try
+        assert service.asked[1]["messages"][1]["content"] == [use("submit_findings", findings=[finding(evidence=bad)])]  # sent back unchanged
+    _, service = ask(con, ("tool_use", use("submit_findings", findings=[finding(cause="price_change", evidence=[])])))
+    told = service.asked[1]["messages"][-1]["content"][0]["content"]
+    assert "doesn't belong" in told and "two different figures" in told  # every problem at once
+    blank = {"table": "T1", "row": "2024-Q1", "column": "spend_change_pct", "value": "", "shows": "x"}
+    assert ask(con, ("tool_use", use("submit_findings", findings=[finding(evidence=[cell, blank])])))[0].answers
     result, _ = ask(con, ("tool_use", use("submit_findings", findings=[finding(evidence=[])])), ("tool_use", use("submit_findings", findings=[finding()])))
     assert result.answers and result.calls == 2
     for bad in ([finding(cause="price_change")], [finding(number="n2")], [finding(), finding()],
@@ -195,3 +201,27 @@ def test_a_doubtful_approval_goes_to_a_person_with_the_agents_answer_kept(con, t
     assert (answer["agent_verdict"], answer["agent_cause"]) == ("approve", "price_change")
     save(result, tmp_path, "c07")
     assert json.loads((tmp_path / "c07.json").read_text())["answers"] == [answer]
+
+
+def test_a_switch_must_look_like_patients_moving(folder):
+    """The brand loses 800 prescriptions. What the other drug and the missing rows show decides the rest."""
+    def outcome(gained=300_000, other_type="Asthma", row_gone=False, states_now=40, cause="switched_drug"):
+        con = open_data(folder / "audit.duckdb")
+        for drug, kind, quarter, rx, spend in (("Brand", "Asthma", "2025-Q1", 1000, 1e6), ("Brand", "Asthma", "2025-Q2", 200, 2e5),
+                                               ("Generic", other_type, "2025-Q1", 100, 5e4), ("Generic", other_type, "2025-Q2", 900, 5e4 + gained)):
+            con.execute("insert into drug_quarters by name select 'IL' as state, ? as drug, ? as drug_type, ? as quarter, ? as prescriptions, ? as spend",
+                        [drug, kind, quarter, rx, spend])
+        for quarter, payment, spend in (("2025-Q1", "managed care", 8e5), ("2025-Q1", "fee-for-service", 2e5),
+                                        ("2025-Q2", "managed care", 1e5), ("2025-Q2", "fee-for-service", 1e5)):
+            if not (row_gone and (quarter, payment) == ("2025-Q2", "managed care")):
+                con.execute("insert into illinois_rows by name select 'Brand' as drug, 'b' as drug_code, ? as quarter, ? as payment_type, ? as spend, "
+                            "'reported' as status, 'current' as file_version", [quarter, payment, spend])
+        con.execute("insert into code_states by name select 'b' as drug_code, unnest(['2025-Q1', '2025-Q2']) as quarter, unnest([40, ?]) as states_reporting", [states_now])
+        return approve(con, {"drug": "Brand", "quarter": "2025-Q2"}, cause, other_drug="Generic")
+
+    assert outcome() is None
+    assert "filing mistake" in outcome(gained=800_000)
+    assert "same thing" in outcome(other_type="Migraine")
+    for cause in CAUSES["approve"]:  # part of the data is missing, whatever the agent calls it
+        assert "most states still report" in outcome(row_gone=True, cause=cause)
+    assert outcome(row_gone=True, states_now=3) is None  # the product was withdrawn everywhere

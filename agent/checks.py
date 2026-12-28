@@ -17,6 +17,8 @@ def as_number(text) -> float | None:
 
 
 def same(found, quoted) -> bool:
+    if found is None:  # shown to the agent as an empty cell
+        return str(quoted).strip().lower() in ("", "blank", "empty", "none", "null")
     a, b = as_number(found), as_number(quoted)
     if a is None or b is None:
         return str(found).strip().lower() == str(quoted).strip().lower()
@@ -48,7 +50,7 @@ def evidence_problems(con, case: Case, finding: dict) -> list[str]:
             if not found:
                 problems.append(f"{where}: no such row")
             elif not any(same(v, e["value"]) for v in found):
-                problems.append(f"{where}: the value is {str(found[0])[:100]}, not {e['value']}")
+                problems.append(f"{where}: the value is {'blank' if found[0] is None else str(found[0])[:100]}, not {e['value']}")
             else:
                 e["sql"] = sql
                 about_it |= finding["number"] in table.numbers
@@ -90,7 +92,7 @@ def approval_problem(con, number: Number, finding: dict) -> str | None:
         return "a whole quarter is only released by a person"
     drug, q, cause = number.drug, number.quarter, finding["cause"]
     now, before = facts(con, drug, q), facts(con, drug, shift(q, -1))
-    one = lambda sql, *a: con.cursor().execute(sql, list(a)).fetchone()
+    one = lambda sql, given: con.cursor().execute(sql, given).fetchone()
     raised = {r[0] for r in con.cursor().execute("select check_name from checks where drug = ? and quarter = ?", [drug, q]).fetchall()}
     spend, spend_before = now.get("spend"), before.get("spend")
 
@@ -102,27 +104,36 @@ def approval_problem(con, number: Number, finding: dict) -> str | None:
     if spend > HUMAN_OVER:
         return f"over ${HUMAN_OVER / 1e6:.0f} million, so a person approves it"
     repeated, = one("""select count(*) from (select 1 from illinois_rows where drug = ? and quarter = ?
-        and file_version = 'current' group by drug_code, payment_type having count(*) > 1)""", drug, q)
+        and file_version = 'current' group by drug_code, payment_type having count(*) > 1)""", [drug, q])
     if repeated:
         return "the same row appears twice"
-    version = one("""select sum(spend) from illinois_rows where drug = ? and quarter = ? and file_version = 'previous'""", drug, q)[0]
+    version = one("""select sum(spend) from illinois_rows where drug = ? and quarter = ? and file_version = 'previous'""", [drug, q])[0]
     if version and abs(spend / version - 1) > 0.1:
         return "CMS changed the number by over 10% in a later version"
-    lost = dict(con.cursor().execute("""
-        select coalesce(b.status, 'no row'), sum(a.spend) from illinois_rows a
-        left join illinois_rows b on b.drug_code = a.drug_code and b.payment_type = a.payment_type and b.quarter = ? and b.file_version = 'current'
-        where a.drug = ? and a.quarter = ? and a.file_version = 'current' and (b.status is null or b.status = 'hidden')
-        group by 1""", [q, drug, shift(q, -1)]).fetchall())
+    # Last quarter's rows that show nothing now, and whether most states still report those drug codes
+    hidden, gone, only_here = one("""
+        with states as (select drug_code, max(states_reporting) filter (quarter = $before) as was,
+                            coalesce(max(states_reporting) filter (quarter = $now), 0) as still from code_states group by 1)
+        select sum(a.spend) filter (b.status = 'hidden'), sum(a.spend) filter (b.status is null),
+            sum(a.spend) filter (b.status is null and s.still > 0.5 * s.was)
+        from illinois_rows a left join states s using (drug_code)
+        left join illinois_rows b on b.drug_code = a.drug_code and b.payment_type = a.payment_type and b.quarter = $now and b.file_version = 'current'
+        where a.drug = $drug and a.quarter = $before and a.file_version = 'current'""", {"drug": drug, "now": q, "before": shift(q, -1)})
+    # notice_links holds only notices that name the drug and date from the right months
+    cited = [x["doc_id"] for x in finding.get("notices", [])]
+    named = cited and one("select count(*) from notice_links where drug = ? and quarter = ? and list_contains(?::varchar[], doc_id)", [drug, q, cited])[0]
     large = 0.25 * (spend_before or 0)
-    if (lost.get("hidden") or 0) > large:
+    if (hidden or 0) > large:
         return "rows that held over a quarter of last quarter's spending are now hidden"
-    if (lost.get("no row") or 0) > large and cause not in ("left_market", "coverage_change", "switched_drug"):
+    if (only_here or 0) > large and not (cause == "coverage_change" and named):
+        return "rows that held over a quarter of last quarter's spending are gone, while most states still report them"
+    if (gone or 0) > large and cause not in ("left_market", "coverage_change", "switched_drug"):
         return "rows that held over a quarter of last quarter's spending are gone"
 
     others = one("""select count(*) filter (b.prescriptions > 0), count(*) filter (b.prescriptions > 0 and a.prescriptions <= 0.2 * b.prescriptions),
             median(a.prescriptions_change_pct), median(a.price_change_pct)
         from drug_quarters a join drug_quarters b on b.state = a.state and b.drug = a.drug and b.quarter = ?
-        where a.drug = ? and a.quarter = ? and a.state <> ?""", shift(q, -1), drug, q, STATE)
+        where a.drug = ? and a.quarter = ? and a.state <> ?""", [shift(q, -1), drug, q, STATE])
     had, collapsed, typical_rx, typical_price = others
     price, rx = now.get("price_change_pct"), now.get("prescriptions_change_pct")
     shares = lambda mine, theirs, part: None not in (mine, theirs) and mine * theirs > 0 and abs(theirs) >= part * abs(mine)
@@ -131,7 +142,7 @@ def approval_problem(con, number: Number, finding: dict) -> str | None:
         national = one("""select median(100 * (n.p / b.p - 1)) from
             (select drug_code, max(national_price) as p from illinois_rows where drug = ? and quarter = ? group by 1) n
             join (select drug_code, max(national_price) as p from illinois_rows where drug = ? and quarter = ? group by 1) b using (drug_code)""",
-            drug, q, drug, shift(q, -1))[0]
+            [drug, q, drug, shift(q, -1)])[0]
         if not (shares(price, typical_price, 0.5) or shares(price, national, 0.5)):
             return "the price didn't move the same way in other states or in the national average"
     elif cause == "left_market":
@@ -139,10 +150,7 @@ def approval_problem(con, number: Number, finding: dict) -> str | None:
             return "most other states still report the drug"
     elif cause == "coverage_change":
         listed = one("""select count(*) from drug_list where drug = ? and not since_first_saved_list
-            and first_listed between ? and ?""", drug, *dates(shift(q, -1), q))[0]
-        cited = [x["doc_id"] for x in finding.get("notices", [])]
-        # notice_links holds only notices that name the drug and date from the right months
-        named = cited and one("select count(*) from notice_links where drug = ? and quarter = ? and list_contains(?::varchar[], doc_id)", drug, q, cited)[0]
+            and first_listed between ? and ?""", [drug, *dates(shift(q, -1), q)])[0]
         if not listed and not named:
             return "no change on the state's drug list, and no cited notice names the drug"
     elif cause == "switched_drug":
@@ -150,10 +158,15 @@ def approval_problem(con, number: Number, finding: dict) -> str | None:
         other_before = facts(con, finding["other_drug"], shift(q, -1))
         if not other or not other_before or finding["other_drug"] == drug:
             return "it doesn't name the other drug"
+        if other["drug_type"] != now["drug_type"] or now["drug_type"].startswith("Not on"):
+            return f"the drug list doesn't show that {finding['other_drug']} treats the same thing"
         mine = (now["prescriptions"] or 0) - (before.get("prescriptions") or 0)
         theirs = (other["prescriptions"] or 0) - (other_before["prescriptions"] or 0)
         if mine * theirs >= 0 or abs(theirs) < 0.25 * abs(mine):
             return f"{finding['other_drug']} didn't move the other way by enough"
+        moved, gained = spend - (spend_before or 0), (other["spend"] or 0) - (other_before["spend"] or 0)
+        if abs(moved + gained) <= 0.05 * abs(moved):
+            return f"{finding['other_drug']} gained the same dollars, which points to a filing mistake"
     elif cause == "use_change":
         if price is not None and abs(price) > 10:
             return "the price moved too, so use alone doesn't explain it"
