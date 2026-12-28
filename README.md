@@ -2,7 +2,7 @@
 
 Two agents that audit and explain Medicaid drug spending data. The first works out whether an unusual number is a data error or a real change. The second gives insights only on the numbers the first has approved.
 
-> **Status:** the pipeline, metrics and SQL checks are built. The document library, agents and report page are not; see [Phases](#phases).
+> **Status:** the pipeline, metrics, SQL checks and document library are built. The test cases, agents and report page are not; see [Phases](#phases).
 
 ## Why
 
@@ -36,7 +36,7 @@ flowchart TD
 2. **Health check:** confirm that every file arrived with the right columns.
 3. **Metrics:** build the metrics in dbt.
 4. **SQL checks:** flag odd numbers. Flagged numbers are held immediately.
-5. **Collect documents:** code uses the flags to find official notices and saves them to the document library. See [Document library](#document-library).
+5. **Collect documents:** code checks official sites for new notices, saves the relevant ones and matches them to the flags. See [Document library](#document-library).
 6. **Audit agent:** starts only when the pipeline has completed. Code groups related flags into cases and gathers the basic evidence. The agent investigates each case with SQL and the document library. Every flagged number gets its own result: real change (approved), data error or unclear.
 7. **Insight agent:** tells the story behind the approved numbers, cites its sources and recommends next steps.
 
@@ -65,7 +65,7 @@ python3.11 -m venv .venv
 .venv/bin/python -m pipeline.run
 ```
 
-A run downloads only files that changed, keeps every version in `data/raw/`, and builds the results in `data/audit.duckdb`. Add `--skip-download` to use the files already saved. Run the tests with `.venv/bin/python -m pytest`.
+A run downloads only files that changed, keeps every version in `data/raw/`, and builds the results in `data/audit.duckdb`. The first run also reads recent state bulletins, which takes about a minute. Add `--skip-download` to stay offline and use what is already saved. Run the tests with `.venv/bin/python -m pytest`.
 
 | Table | What it holds |
 |---|---|
@@ -73,11 +73,13 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 | `flags` | Odd numbers, with the cause suggested by simple rules |
 | `number_status` | The gate: approved, held, or hidden by CMS |
 | `revisions` | Changes between file versions (empty until CMS revises a file) |
+| `docs.documents`, `docs.pages` | Official notices and their text |
+| `docs.flag_documents` | Which notices may explain each flag, best match first |
 | `ops.health_findings` | Missing states, low row counts and other file problems |
 
 | Folder | What it holds |
 |---|---|
-| `pipeline/` | Download, load, health check and the run command |
+| `pipeline/` | Download, load, health check, document library and the run command |
 | `dbt/` | Metrics, SQL checks and the GLP-1 drug list. Check thresholds are in `dbt_project.yml` |
 | `tests/` | Planted errors and damaged files |
 | `notes/` | What we learned about the data |
@@ -122,8 +124,8 @@ Checked on December 27, 2026:
 | [State Drug Utilization Data](https://data.medicaid.gov) (CMS) | 2024 to Q2 2026, about 13.2 million rows | Spend, units and prescriptions |
 | [National Average Drug Acquisition Cost](https://data.medicaid.gov) (CMS) | Weekly, 2024 to 2026 | Comparing price per unit |
 | [Medicaid Drug Rebate Program products](https://data.medicaid.gov) (CMS) | Quarterly snapshots, Q3 2014 to Q3 2026 | Drug names, brand or generic, market and end dates |
-| [Medicaid and CHIP enrollment](https://data.medicaid.gov) (CMS) | Monthly, 2013 to August 2026; not loaded yet | Telling lower use from fewer people enrolled |
-| State coverage notices, CMS guides and general pipeline notes | To be collected | Document library |
+| [Medicaid and CHIP enrollment](https://data.medicaid.gov) (CMS) | Monthly, 2013 to August 2026; no Puerto Rico | Telling lower use from fewer people enrolled |
+| Official state notices | 11 so far: CA, MI, NC, NH, PA | Document library |
 | News articles | Optional, later | Background for the document library |
 
 Each spending row is one state, drug code, quarter and payment type (fee-for-service or managed care). State code `XX` is the national total, not a state.
@@ -136,13 +138,26 @@ Each spending row is one state, drug code, quarter and payment type (fee-for-ser
 
 This is the retrieval (RAG) part of the project. Code fills the library before the audit agent starts, so every run uses the same documents and every citation points to a saved copy.
 
-1. **Search:** each flag becomes a search, such as "North Carolina Medicaid Wegovy coverage change 2025", limited to official state and federal sites.
-2. **Download:** PDFs and web pages are saved, and every version is kept.
-3. **Check:** is the site official, does the document name the drug, and does its date fit the quarter?
-4. **Store:** the text goes into DuckDB page by page, with the state, date and link.
-5. **Find:** the agent filters by state and date, then searches by keyword. A vector database isn't needed for a few dozen documents.
+1. **Find:** the script reads official bulletin pages and opens new notices that look related to drugs or coverage.
+2. **Check:** it keeps a notice only if the text is about GLP-1 drugs or weight-loss coverage.
+3. **Store:** the file is saved, and its text goes into DuckDB page by page with the state, date and link. If a notice's text changes, both versions are kept.
+4. **Match:** each flag is linked to notices from the same state, published from two quarters before the flagged quarter to its end.
+5. **Search:** the agent can search by keyword, state and date. A vector database isn't needed for a few dozen documents.
 
-The agent never browses the web. If a document is missing, it can ask for it once: code searches again and the case is reviewed again. Links that block scripts go on a list to save by hand.
+How each state is covered, set in `pipeline/sources.json`:
+
+| Method | States | Why |
+|---|---|---|
+| Watched automatically | NC, SC | Their bulletin lists can be read by a script |
+| Links added one at a time | CA, MI, NH, PA | The notices download, but no list a script can read was found or set up |
+| Saved by hand | MA | The site refuses scripts |
+| Not set up yet | The rest | A flag there has no document, so its cause may stay unclear |
+
+South Carolina's list is watched, but no notice about its January 2026 change has been found there. In Q2 2026, 3 of the 32 states with flags have a matching document; they hold about 80% of the flagged dollars.
+
+Only `.gov` sites are used, one page per second, following each site's `robots.txt`. A site that refuses scripts is not worked around. To add a file by hand, save it as `data/documents/by_hand/NH_2025-10-09_title.pdf`.
+
+The agent never browses the web. If a document is missing, the case goes to a person.
 
 ### Limits
 
@@ -161,6 +176,7 @@ The agent never browses the web. If a document is missing, it can ask for it onc
 | Cost per prescription | Total spend ÷ prescriptions | Combined effect of price and quantity |
 | Price vs national average | Price per unit ÷ national average cost | Whether an odd price is local or national |
 | Price and volume effect | Spending change split into price and volume, worked out per drug code | Why spending moved |
+| Prescriptions per 1,000 enrollees | Prescriptions ÷ average monthly Medicaid enrollment × 1,000 | Whether use changed, or just the number of people enrolled |
 | Hidden row share | Hidden rows ÷ all rows, by state and quarter | Whether a drop may come from hidden values |
 | Revision size | Change in a number between two file versions | How much CMS revised it |
 
@@ -168,7 +184,7 @@ Ratios are calculated from totals, not by averaging the ratios of individual dru
 
 **Comparisons:** last quarter, same quarter last year (from Q1 2025), before and after an event, other states, and the national average cost.
 
-**Next:** prescriptions per 1,000 enrollees, once enrollment is loaded. **Later:** managed care share of spend, and brand vs generic share.
+**Later:** managed care share of spend, and brand vs generic share.
 
 ## What it delivers
 
@@ -253,7 +269,7 @@ Bad approvals matter most, because an approved error ends up in the insights. Sc
 ## Phases
 
 - [x] **1. Pipeline:** load the CMS files, build the metrics and flag odd numbers
-- [ ] **2. Document library:** save, check and search official notices; add enrollment; connect automatic search
+- [x] **2. Document library:** save, check, match and search official notices; add enrollment. Two states are watched automatically so far; more can be added
 - [ ] **3. Test cases and scoring:** the 30 cases, the demo copy with planted errors, the hidden answer key and the scoring script
 - [ ] **4. Audit agent:** build it on Haiku, score it with and without documents, and add the stronger model only if needed
 - [ ] **5. Insight agent and HTML page:** error report, dashboard, story and recommendations

@@ -14,6 +14,17 @@ What we learned about the data while building the pipeline. The general notes ar
 
 **The drug product file holds a snapshot for every quarter since Q3 2014**, so each drug code appears many times. Joining to it without picking a quarter would multiply spending.
 
+**The enrollment file lists every month twice**, an early figure (`P`) and an updated one (`U`). The updated one is used when it exists. Puerto Rico is not in the file, so its per-person metric is blank. So is the national total's, because dividing it by a sum without Puerto Rico would be misleading.
+
+## State websites
+
+Checked 2026-12-28.
+
+- **North Carolina and South Carolina** publish bulletin lists that a script can read page by page.
+- **California and Pennsylvania** build their lists with JavaScript, so a script sees an empty page. The PDFs themselves download normally.
+- **Massachusetts** refuses scripts (error 403). **Tennessee** timed out.
+- **A notice often has two dates**, when it was published and when the change starts. The library uses the publication date and skips dates that follow the word "effective".
+
 ## GLP-1 drugs
 
 **Price per unit is only comparable within one form.** Wegovy and Ozempic now come as injections (mL) and tablets, so each form is a separate drug in the metrics.

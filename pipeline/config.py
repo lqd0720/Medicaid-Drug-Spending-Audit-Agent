@@ -1,4 +1,5 @@
 """Where things live, and which CMS datasets the pipeline reads."""
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +23,7 @@ DATASETS = [
     Dataset("nadac_2025", "nadac", "f38d0706-1239-442c-a3cc-40ef1b686ac0", 2025),
     Dataset("nadac_2026", "nadac", "fbb83258-11c7-47f5-8b18-5f8e79f7e704", 2026),
     Dataset("drug_products", "drug_products", "0ad65fe5-3ad3-5d79-a3f9-7893ded7963a"),
+    Dataset("enrollment", "enrollment", "6165f45b-ca93-5bb5-9d06-db29c692a360"),
 ]
 
 # Expected header of each kind of file, in order.
@@ -47,8 +49,37 @@ COLUMNS = {
         "Purchased Product Date", "COD Status", "FDA Application Number",
         "Reactivation Date", "Line Extension Drug Indicator",
     ],
+    # Every measure in the enrollment file is followed by its own footnotes column.
+    "enrollment": [
+        "State Abbreviation",
+        "State Name",
+        "Reporting Period",
+        "State Expanded Medicaid",
+        "Preliminary or Updated",
+        "Final Report",
+    ] + [name + suffix for name in [
+        "New Applications Submitted to Medicaid and CHIP Agencies",
+        "Applications for Financial Assistance Submitted to the State Based Marketplace",
+        "Total Applications for Financial Assistance Submitted at State Level",
+        "Individuals Determined Eligible for Medicaid at Application",
+        "Individuals Determined Eligible for CHIP at Application",
+        "Total Medicaid and CHIP Determinations",
+        "Medicaid and CHIP Child Enrollment",
+        "Total Medicaid and CHIP Enrollment",
+        "Total Medicaid Enrollment",
+        "Total CHIP Enrollment",
+        "Total Adult Medicaid Enrollment",
+        "Total Medicaid and CHIP Determinations Processed in Less than 24 Hours",
+        "Total Medicaid and CHIP Determinations Processed Between 24 Hours and 7 Days",
+        "Total Medicaid and CHIP Determinations Processed Between 8 Days and 30 Days",
+        "Total Medicaid and CHIP Determinations Processed between 31 days and 45 days",
+        "Total Medicaid and CHIP Determinations Processed in More than 45 Days",
+        "Total Call Center Volume (Number of Calls)",
+        "Average Call Center Wait Time (Minutes)",
+        "Average Call Center Abandonment Rate",
+    ] for suffix in ("", " - footnotes")],
 }
 
 
 def snake(column: str) -> str:
-    return column.strip().lower().replace(" ", "_")
+    return re.sub(r"[^a-z0-9]+", "_", column.lower()).strip("_")

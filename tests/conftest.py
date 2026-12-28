@@ -43,6 +43,12 @@ class Cms:
                     day = f"{q * 3 - 1:02d}/15/{year}"
                     self.rows[f"nadac_{year}"].append(
                         [name, ndc, str(price), day, "ML", "C/I", "N", "1", "B", "", "", day])
+                months = [f"{year}{m:02d}" for m in range(q * 3 - 2, q * 3 + 1)]
+                for state in STATES:
+                    for month in months:
+                        for version, people in (("P", "90000"), ("U", "100000")):
+                            row = [state, state, month, "Y", version, "Y" if version == "U" else "N"]
+                            self.rows["enrollment"].append(row + [people, "note, with comma"] * 19)
         self.rows["drug_products"].append(["2026", "3"] + ["x"] * 22)
 
     def publish(self, *names):

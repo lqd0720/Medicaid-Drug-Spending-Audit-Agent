@@ -2,6 +2,6 @@ version: 2
 sources:
   - name: raw
     description: CMS files as downloaded, every version, all columns as text.
-    tables: [{name: sdud}, {name: nadac}]
+    tables: [{name: sdud}, {name: nadac}, {name: enrollment}]
   - name: ops
     tables: [{name: file_versions}]

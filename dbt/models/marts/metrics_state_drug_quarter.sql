@@ -35,9 +35,14 @@ metrics as (
         t.spend_with_nadac / nullif(t.cost_at_nadac, 0) as price_vs_nadac,
         coalesce(t.row_count, 0) as row_count,
         coalesce(t.hidden_rows, 0) as hidden_rows,
-        t.hidden_rows / t.row_count as hidden_row_share
+        t.hidden_rows / t.row_count as hidden_row_share,
+        e.enrollment,
+        -- null for Puerto Rico and the national total, which are not in the enrollment file
+        1000 * (case when t.row_count is null then 0 else t.prescriptions end) / e.enrollment
+            as prescriptions_per_1000_enrollees
     from spine s
     left join totals t using (state, drug, quarter_start)
+    left join {{ ref('stg_enrollment') }} e using (state, quarter_start)
 ),
 
 compared as (
@@ -49,6 +54,7 @@ compared as (
         (m.spend - p.spend) / nullif(p.spend, 0) as spend_change_pct,
         (m.spend - y.spend) / nullif(y.spend, 0) as spend_change_yoy_pct,
         m.prescriptions / nullif(p.prescriptions, 0) - 1 as prescriptions_change_pct,
+        m.enrollment / p.enrollment - 1 as enrollment_change_pct,
         m.hidden_row_share - p.hidden_row_share as hidden_row_share_change,
         case when m.spend is not null and p.spend is not null then v.price_effect end as price_effect,
         case when m.spend is not null and p.spend is not null then v.volume_effect end as volume_effect,

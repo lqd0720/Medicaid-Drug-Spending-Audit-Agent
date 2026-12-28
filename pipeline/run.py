@@ -9,6 +9,7 @@ from pathlib import Path
 
 import duckdb
 
+from . import documents
 from .config import ROOT
 from .download import download_all, latest, read_manifest
 from .health import HealthStop, check_files, check_loaded
@@ -27,7 +28,7 @@ def run_dbt(data_dir: Path) -> None:
         raise RuntimeError("dbt build failed; see the messages above")
 
 
-def run(data_dir: Path, download: bool = True, dbt: bool = True) -> str:
+def run(data_dir: Path, download: bool = True, dbt: bool = True, docs: bool = True) -> str:
     started = time.time()
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -67,6 +68,12 @@ def run(data_dir: Path, download: bool = True, dbt: bool = True) -> str:
             held, total = con.execute(
                 "select count(*) filter (status = 'held'), count(*) from main.number_status").fetchone()
             print(f"  {held:,} of {total:,} numbers held for review")
+
+        if dbt and docs and download:
+            print("7. Collect official documents")
+            result = documents.collect(con, data_dir)
+            print(f"  {result['saved']} new, {result['total']} in the library")
+            documents.report(con)
         status = "complete"
     except HealthStop as e:
         status, detail = "stopped", str(e)
@@ -89,11 +96,12 @@ def run(data_dir: Path, download: bool = True, dbt: bool = True) -> str:
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--data-dir", type=Path, default=ROOT / "data")
-    p.add_argument("--skip-download", action="store_true", help="use the files already saved")
+    p.add_argument("--skip-download", action="store_true", help="stay offline: use the files and documents already saved")
     p.add_argument("--skip-dbt", action="store_true", help="stop after the health check")
+    p.add_argument("--skip-documents", action="store_true", help="don't look for new notices")
     a = p.parse_args()
     try:
-        run(a.data_dir, download=not a.skip_download, dbt=not a.skip_dbt)
+        run(a.data_dir, download=not a.skip_download, dbt=not a.skip_dbt, docs=not a.skip_documents)
     except HealthStop as e:
         print(f"STOPPED: {e}", file=sys.stderr)
         return 2
