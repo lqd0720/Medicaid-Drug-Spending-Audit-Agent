@@ -33,11 +33,11 @@ flowchart TD
 ```
 
 1. **Load:** a run starts when a new or revised file arrives. Every version is kept, and files are joined by drug code.
-2. **Health check:** confirm that every file arrived with the right columns.
+2. **Health check:** confirm that every file arrived, whole and with the right columns. See [Checks](#checks).
 3. **Metrics:** build the metrics in dbt.
-4. **SQL checks:** flag odd numbers. Flagged numbers are held immediately. If a state's prescriptions for all drugs rise or fall more than 15% in a quarter, all of its numbers for that quarter are held.
+4. **SQL checks:** flag odd numbers. Flagged numbers are held immediately. See [Checks](#checks).
 5. **Collect documents:** code checks official sites for new notices, saves the relevant ones and matches them to the flags. See [Document library](#document-library).
-6. **Audit agent:** starts only when the pipeline has completed. Code groups related flags into cases and gathers the basic evidence. The agent investigates each case with SQL first, then the document library, and searches online only as a last resort. Every flagged number gets its own result: real change (approved), data error or unclear.
+6. **Audit agent:** starts only when the pipeline has completed, and reviews Illinois only, to keep costs low. Other states' held numbers stay out of the comparisons. Code groups related flags into cases and gathers the basic evidence. The agent investigates each case with SQL first, then the document library, and searches online only as a last resort. Every flagged number gets its own result: real change (approved), data error or unclear.
 7. **Insight agent:** tells the story behind the approved numbers, cites its sources and recommends next steps.
 
 **The gate:** approval is per number, so one bad state doesn't block the rest. Numbers with no flags are approved automatically. The insight agent can read only the table of approved numbers. If the pipeline fails, neither agent starts.
@@ -75,7 +75,7 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 | `revisions` | Changes between file versions (empty until CMS revises a file) |
 | `docs.documents`, `docs.pages` | Official notices and their text |
 | `docs.flag_documents` | Which notices may explain each flag, best match first |
-| `ops.health_findings` | Missing states, low row counts and other file problems |
+| `ops.health_findings` | Problems recorded by the file checks |
 
 | Folder | What it holds |
 |---|---|
@@ -159,7 +159,7 @@ Watched states, set in `pipeline/sources.json`: **DE, GA, IL, KY, MD, MS, NC, NV
 | AL, TN | The script couldn't connect |
 | The rest | No readable list found yet, or not checked |
 
-**Current coverage is low.** In Q2 2026, 10 of the 37 states with flags are watched, and only North Carolina and Nevada have a matching notice. Illinois has none so far. Many watched pages list legal notices and rarely mention GLP-1 drugs.
+**Current coverage is low.** In Q2 2026, 10 of the 38 states with flags are watched, and only North Carolina and Nevada have a matching notice. Illinois has none so far. Many watched pages list legal notices and rarely mention GLP-1 drugs.
 
 Only `.gov` sites are used, one page per second, following each site's `robots.txt`. A site that refuses scripts is not worked around. Each run reports which flagged states aren't watched and which pages failed.
 
@@ -191,6 +191,43 @@ Ratios are calculated from totals, not by averaging the ratios of individual dru
 **Comparisons:** last quarter, same quarter last year (from Q1 2025), before and after an event, other states, and the national average cost.
 
 **Later:** managed care share of spend, and brand vs generic share.
+
+## Checks
+
+Three layers, from the whole file down to single numbers. Limits are starting points, set in `dbt/dbt_project.yml` and at the top of `pipeline/health.py`.
+
+**1. File checks** (`pipeline/health.py`, all drugs)
+
+| Check | What happens |
+|---|---|
+| A file is missing, cut short or unreadable, or its columns changed | Run stops |
+| A new version has under half the rows of the last one | Run stops |
+| Rows have the wrong year or an invalid quarter | Run stops |
+| More than 20% of state-quarters are missing | Run stops |
+| A state has no rows for a quarter, or under 60% of its usual rows | Recorded |
+| States add up to an unusual share of the national total (3 points off) | Recorded |
+| Malformed drug codes, negative or blank amounts, duplicate rows, or bad national prices | Recorded |
+| A state's enrollment is 0 or moves more than 20% in a month | Recorded |
+
+**2. Number checks** (`dbt/models/marts/flags.sql`, GLP-1 drugs). Any flag holds the number.
+
+| Check | A number is held when |
+|---|---|
+| `invalid_values` | It includes a negative, blank or duplicate row, parts that don't add up, or spending without units or prescriptions |
+| `zero_spend` | It includes a row with prescriptions but $0 of spending |
+| `cost_per_prescription` | A prescription costs under $100 or over $3,000 |
+| `price_vs_nadac` | Price is more than 25% from the national average cost |
+| `units_per_prescription` | Quantity is more than 40% from the typical state |
+| `spend_change` | Spending moved more than 50% and at least $250,000 from last quarter |
+| `spend_from_nothing` | Spending of $250,000 or more follows a quarter with none visible |
+| `price_change` | The price of the same products moved more than 15% |
+| `hidden_rows` | The share of hidden rows rose by more than 30 points |
+| `state_prescriptions` | The state's prescriptions for all drugs rose or fell more than 15%. Holds all of the state's numbers |
+| `revision` | CMS revised it by more than 10% |
+
+The price, quantity, hidden-row and revision checks skip numbers under $100,000. Price and quantity checks judge size by what the drugs would normally cost, so a price that is far too low can't hide a number from the check.
+
+**3. Build tests** (`dbt/tests/`). The run fails if spending is lost between the raw files and the metrics, a number or flag appears twice, or price and volume effects don't add up to the change. A new GLP-1 drug code that isn't in the drug list gives a warning.
 
 ## What it delivers
 

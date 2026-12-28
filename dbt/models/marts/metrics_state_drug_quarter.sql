@@ -7,6 +7,7 @@ totals as (
         n.state, n.drug, n.quarter_start,
         sum(n.units) as units, sum(n.prescriptions) as prescriptions, sum(n.spend) as spend,
         sum(n.row_count) as row_count, sum(n.hidden_rows) as hidden_rows,
+        sum(n.invalid_rows) as invalid_rows, sum(n.zero_spend_rows) as zero_spend_rows,
         sum(n.spend) filter (c.nadac_per_unit is not null and n.units > 0) as spend_with_nadac,
         sum(n.units * c.nadac_per_unit) as cost_at_nadac
     from {{ ref('int_ndc_quarter') }} n
@@ -32,10 +33,14 @@ metrics as (
         t.spend / nullif(t.units, 0) as price_per_unit,
         t.units / nullif(t.prescriptions, 0) as units_per_prescription,
         t.spend / nullif(t.prescriptions, 0) as cost_per_prescription,
+        t.spend_with_nadac,
+        t.cost_at_nadac,
         t.spend_with_nadac / nullif(t.cost_at_nadac, 0) as price_vs_nadac,
         coalesce(t.row_count, 0) as row_count,
         coalesce(t.hidden_rows, 0) as hidden_rows,
         t.hidden_rows / t.row_count as hidden_row_share,
+        coalesce(t.invalid_rows, 0) as invalid_rows,
+        coalesce(t.zero_spend_rows, 0) as zero_spend_rows,
         e.enrollment,
         -- null for Puerto Rico and the national total, which are not in the enrollment file
         1000 * (case when t.row_count is null then 0 else t.prescriptions end) / e.enrollment
@@ -72,6 +77,7 @@ select
     *,
     median(spend_change_pct) filter (not is_national) over w as peer_spend_change_pct,
     median(units_per_prescription) filter (not is_national) over w as peer_units_per_prescription,
+    median(cost_per_prescription) filter (not is_national) over w as peer_cost_per_prescription,
     median(price_vs_nadac) filter (not is_national) over w as peer_price_vs_nadac
 from compared
 window w as (partition by drug, quarter_start)

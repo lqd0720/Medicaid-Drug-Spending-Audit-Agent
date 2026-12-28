@@ -68,10 +68,11 @@ def test_planted_problems(results):
     assert con.execute("""select spend from metrics_state_drug_quarter
         where state = 'IL' and quarter = '2024-Q4' and drug = 'Ozempic injection'""").fetchone() == (None,)
 
-    # No false alarms. Arizona's number is also odd in the next quarter, when it returns to normal.
+    # No false alarms. Arizona's and Illinois's numbers are also odd in the next quarter, when they return.
+    assert causes(con, "IL", "2025-Q1") == {("Ozempic injection", "spend_from_nothing"): "unclear"}
     flagged = set(con.execute("select distinct state, quarter from flags").fetchall())
     assert flagged == {("AZ", "2025-Q2"), ("AZ", "2025-Q3"), ("CO", "2026-Q1"),
-                       ("AL", "2026-Q2"), ("CT", "2024-Q2"), ("IL", "2024-Q4")}
+                       ("AL", "2026-Q2"), ("CT", "2024-Q2"), ("IL", "2024-Q4"), ("IL", "2025-Q1")}
 
     # Flagged numbers are held; the national total is never treated as a state.
     assert con.execute("select count(*) from number_status s join flags using (state, drug, quarter_start) where status <> 'held'").fetchone() == (0,)
@@ -97,3 +98,74 @@ def test_state_total_that_moves_holds_the_whole_state(cms):
         assert set(causes(con, "GA", "2026-Q2").values()) == {"unclear"}
         held = con.execute("select state, count(*) from number_status where status = 'held' group by 1 order by 1").fetchall()
         assert held == [("FL", 3), ("GA", 3)]
+
+
+def test_values_that_are_wrong_by_themselves(cms):
+    """Each problem is there from the first quarter on, so comparing with last quarter can't show it."""
+    def every(state, ndc):
+        return [r for n in ("sdud_2024", "sdud_2025", "sdud_2026") for r in cms.rows[n] if (r[1], r[2]) == (state, ndc)]
+
+    # Delaware's real pattern: a price so low that the total looks too small to check.
+    for row in every("AL", ZEPBOUND):
+        scale(row, spend=0.03)
+    # The parts don't add up to the total.
+    for row in every("AZ", OZEMPIC):
+        row[14] = "500.00"
+    # Spending with no prescriptions.
+    for row in every("CO", OZEMPIC):
+        row[11] = "0"
+    # A negative amount.
+    for row in every("CT", WEGOVY):
+        row[14], row[13] = "-10.00", f"{float(row[12]) + 10:.2f}"
+    # A $0 row hiding inside a normal total: a second payment type with no spending.
+    for name in ("sdud_2024", "sdud_2025", "sdud_2026"):
+        cms.rows[name] += [["MCOU", *r[1:10], "9.000", "3", "0.00", "0.00", "0.00"]
+                           for r in cms.rows[name] if (r[1], r[2]) == ("FL", WEGOVY)]
+    # The same row twice.
+    copy = pick(cms.rows["sdud_2024"], "GA", "1", ZEPBOUND)
+    cms.rows["sdud_2024"].append(list(copy))
+    cms.publish()
+    run(cms.dir, download=False)
+    with duckdb.connect(str(cms.dir / "audit.duckdb"), read_only=True) as con:
+        q = "2025-Q3"
+        assert causes(con, "AL", q) == {("Zepbound", "price_vs_nadac"): "data error",
+                                        ("Zepbound", "cost_per_prescription"): "data error"}
+        assert causes(con, "AZ", q) == {("Ozempic injection", "invalid_values"): "data error"}
+        assert causes(con, "CO", q) == {("Ozempic injection", "invalid_values"): "data error"}
+        assert causes(con, "CT", q) == {("Wegovy injection", "invalid_values"): "data error"}
+        assert causes(con, "FL", q) == {("Wegovy injection", "zero_spend"): "unclear"}
+        assert causes(con, "GA", "2024-Q1") == {("Zepbound", "invalid_values"): "data error"}
+        assert causes(con, "ID", q) == causes(con, "IL", q) == {}
+        assert con.execute("select count(*) from flags where not isfinite(dollars_affected)").fetchone() == (0,)
+        assert con.execute("select detail from ops.health_findings where check_name = 'bad_rows'").fetchall() == [
+            ("1 rows with the same state, drug, quarter and payment type as another row",)]
+
+
+def test_a_price_of_zero_is_held(cms):
+    """Hawaii's real pattern: drugs dispensed, $0 reported, so the price ratio is zero."""
+    row = pick(cms.rows["sdud_2024"], "ID", "1", WEGOVY)
+    row[12] = row[13] = "0.00"
+    for e in cms.rows["enrollment"]:  # Rhode Island's real pattern: 0 people means the state couldn't report
+        if (e[0], e[2]) == ("FL", "202505"):
+            e[6::2] = ["0"] * 19
+    cms.publish()
+    run(cms.dir, download=False)
+    with duckdb.connect(str(cms.dir / "audit.duckdb"), read_only=True) as con:
+        assert set(c for _, c in causes(con, "ID", "2024-Q1")) == {"zero_spend", "cost_per_prescription", "price_vs_nadac"}
+        assert con.execute("""select quarter, prescriptions_per_1000_enrollees is null from metrics_state_drug_quarter
+            where state = 'FL' and drug = 'Zepbound' and quarter in ('2025-Q1', '2025-Q2') order by 1""").fetchall() == [
+            ("2025-Q1", False), ("2025-Q2", True)]
+        # Back to normal the next quarter: spending appears from nothing and the price jumps.
+        assert set(c for _, c in causes(con, "ID", "2024-Q2")) == {"spend_from_nothing", "price_change"}
+        assert con.execute("select count(*) from flags where not isfinite(dollars_affected)").fetchone() == (0,)
+
+
+def test_a_drug_that_starts_large_is_held(cms):
+    """No earlier quarter exists to compare with, so only spend_from_nothing can see it."""
+    for name in ("sdud_2024", "sdud_2025"):
+        cms.rows[name] = [r for r in cms.rows[name] if (r[1], r[2]) != ("GA", ZEPBOUND)]
+    cms.publish()
+    run(cms.dir, download=False)
+    with duckdb.connect(str(cms.dir / "audit.duckdb"), read_only=True) as con:
+        assert causes(con, "GA", "2026-Q1") == {("Zepbound", "spend_from_nothing"): "unclear"}
+        assert causes(con, "GA", "2026-Q2") == {}

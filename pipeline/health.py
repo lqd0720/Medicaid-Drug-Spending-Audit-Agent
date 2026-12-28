@@ -13,6 +13,7 @@ MIN_SIZE_VS_PREVIOUS = 0.5   # stop if a new version has under half the old rows
 MAX_MISSING_SHARE = 0.2      # stop if over 20% of state-quarters are missing
 LOW_ROWS = 0.6               # finding if a state-quarter is under 60% of its median
 MAX_GAP_SHIFT = 0.03         # finding if the national-vs-states gap moves 3+ points
+MAX_ENROLLMENT_MOVE = 0.2    # finding if a state's enrollment moves over 20% in a month
 
 
 class HealthStop(Exception):
@@ -50,6 +51,47 @@ CURRENT_SDUD = """
     group by all"""
 
 
+# All drugs, because the state totals use them too. GLP-1 rows are also checked in dbt, where they hold numbers.
+BAD_ROWS = """
+    with rows as (
+        select s.* from raw.sdud s join ops.file_versions v using (dataset, version_id) where v.recency = 1
+    ), problems as (
+        select dataset, 'a drug code that is not 11 digits' as what, count(*) as n
+        from rows where not coalesce(regexp_full_match(ndc, '[0-9]{11}'), false) group by all
+        union all
+        select dataset, 'negative or blank amounts', count(*) from rows
+        where suppression_used = 'false' and not coalesce(least(units_reimbursed::double,
+            number_of_prescriptions::double, total_amount_reimbursed::double) >= 0, false) group by all
+        union all
+        select dataset, 'the same state, drug, quarter and payment type as another row', sum(copies - 1) from (
+            select dataset, count(*) as copies from rows
+            group by dataset, state, ndc, quarter, utilization_type having copies > 1) group by all
+        union all
+        select n.dataset, 'a national price that is blank, zero or negative', count(*)
+        from raw.nadac n join ops.file_versions v using (dataset, version_id)
+        where v.recency = 1 and not coalesce(try_cast(n.nadac_per_unit as double) > 0, false) group by all
+    )
+    select dataset, n, what from problems where n > 0 order by all"""
+
+# Enrollment only feeds the per-person metric, so a jump is recorded but holds no spending.
+ENROLLMENT_MOVES = """
+    with months as (
+        select e.state_abbreviation as state, strptime(e.reporting_period, '%Y%m')::date as month,
+               try_cast(e.total_medicaid_enrollment as double) as people
+        from raw.enrollment e join ops.file_versions v using (dataset, version_id)
+        where v.recency = 1 and people is not null
+        qualify row_number() over (partition by state, month order by e.preliminary_or_updated = 'U' desc) = 1
+    ), moves as (
+        select state, month, people,
+               people / nullif(lag(people) over (partition by state order by month), 0) - 1 as move
+        from months
+    )
+    select state, year(month) || '-Q' || quarter(month), strftime(month, '%Y-%m'), people, move
+    from moves
+    where (people = 0 or abs(move) > ?) and month >= (select make_date(min(left(quarter, 4))::int, 1, 1) from health_sdud)
+    order by state, month"""
+
+
 def check_loaded(con, run_id: str) -> int:
     """After loading: compare coverage across versions, states and quarters."""
     stops = []
@@ -63,8 +105,24 @@ def check_loaded(con, run_id: str) -> int:
         elif before and now < MIN_SIZE_VS_PREVIOUS * before:
             stops.append(f"{dataset}: {now:,} rows, down from {before:,} in the previous version")
 
+    # A wrong year or quarter would put spending in the wrong place, so nothing can be trusted.
+    for dataset, n in con.execute("""
+        select dataset, count(*) from raw.sdud join ops.file_versions v using (dataset, version_id)
+        where v.recency = 1 and (year is distinct from right(dataset, 4)
+                                 or coalesce(quarter, '') not in ('1', '2', '3', '4'))
+        group by 1 order by 1""").fetchall():
+        stops.append(f"{dataset}: {n:,} rows have the wrong year or an invalid quarter")
+    if stops:
+        return finish(con, run_id, [], stops)
+
     con.execute(CURRENT_SDUD)
-    findings = []
+    findings = [("bad_rows", d, None, None, f"{n:,} rows with {what}")
+                for d, n, what in con.execute(BAD_ROWS).fetchall()]
+    findings += [
+        ("enrollment_change", "enrollment", s, q,
+         f"Enrollment is reported as 0 ({month}); treated as missing" if people == 0
+         else f"Enrollment moved {move:+.0%} from the month before ({month})")
+        for s, q, month, people, move in con.execute(ENROLLMENT_MOVES, [MAX_ENROLLMENT_MOVE]).fetchall()]
 
     missing = con.execute("""
         select q.dataset, s.state, q.quarter
@@ -98,6 +156,11 @@ def check_loaded(con, run_id: str) -> int:
             where abs(gap - m) > ? or gap is null order by all""", [MAX_GAP_SHIFT]).fetchall()
         if g is not None]
 
+    return finish(con, run_id, findings, stops)
+
+
+def finish(con, run_id: str, findings: list[tuple], stops: list[str]) -> int:
+    """Record what was found, then stop the run if anything is serious enough."""
     con.execute("begin")
     con.execute("delete from ops.health_findings where run_id = ?", [run_id])
     for f in findings:
