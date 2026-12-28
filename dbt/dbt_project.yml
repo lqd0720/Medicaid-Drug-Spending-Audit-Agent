@@ -1,0 +1,25 @@
+name: medicaid_audit
+version: "1.0"
+profile: medicaid_audit
+model-paths: [models]
+seed-paths: [seeds]
+test-paths: [tests]
+models:
+  medicaid_audit:
+    +materialized: table
+seeds:
+  medicaid_audit:
+    glp1_drugs:
+      +column_types: {ndc: varchar}
+
+# Thresholds for the SQL checks. Starting guesses: tune them on real flags.
+vars:
+  spend_change: 0.5          # spend moved more than 50% from last quarter...
+  spend_change_min: 250000   # ...and by at least this many dollars
+  price_change: 0.15         # same-drug price moved more than 15%
+  price_vs_nadac: 0.25       # price is more than 25% away from the national average cost
+  units_per_rx: 0.4          # units per prescription is 40% away from other states
+  hidden_share_change: 0.3   # share of hidden rows rose 30 points
+  revision_change: 0.1       # CMS revised the number by more than 10%
+  min_spend: 100000          # ignore smaller numbers in the ratio checks
+  state_rows_drop: 0.2       # a state's rows (all drugs) fell more than 20%

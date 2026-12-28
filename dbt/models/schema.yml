@@ -1,0 +1,21 @@
+version: 2
+seeds:
+  - name: glp1_drugs
+    description: GLP-1 drug codes in scope. primary_use is the main FDA-approved use, set by hand; review before relying on it.
+    columns:
+      - name: ndc
+        data_tests: [unique, not_null]
+      - name: primary_use
+        data_tests: [{accepted_values: {arguments: {values: [diabetes, weight loss]}}}]
+models:
+  - name: metrics_state_drug_quarter
+    description: Core metrics by state, drug and quarter. state = 'XX' is the national total from CMS.
+  - name: flags
+    description: Odd numbers found by the SQL checks, with the cause suggested by simple rules.
+    columns:
+      - name: rule_cause
+        data_tests: [{accepted_values: {arguments: {values: [data error, real change, unclear]}}}]
+  - name: number_status
+    description: The gate. Only approved numbers may reach the dashboard and the insight agent.
+  - name: revisions
+    description: Change in each number between the last two versions of a file.

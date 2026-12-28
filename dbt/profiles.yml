@@ -1,0 +1,7 @@
+medicaid_audit:
+  target: local
+  outputs:
+    local:
+      type: duckdb
+      path: "{{ env_var('AUDIT_DB') }}"
+      threads: 4

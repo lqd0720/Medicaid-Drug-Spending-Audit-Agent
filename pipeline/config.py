@@ -1,0 +1,54 @@
+"""Where things live, and which CMS datasets the pipeline reads."""
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CATALOG_URL = "https://data.medicaid.gov/api/1/metastore/schemas/dataset/items/{id}"
+
+
+@dataclass(frozen=True)
+class Dataset:
+    name: str
+    kind: str  # which raw table it loads into
+    catalog_id: str
+    year: int | None = None
+
+
+DATASETS = [
+    Dataset("sdud_2024", "sdud", "61729e5a-7aa8-448c-8903-ba3e0cd0ea3c", 2024),
+    Dataset("sdud_2025", "sdud", "158a1baa-5506-400a-8ec3-97756f0b0536", 2025),
+    Dataset("sdud_2026", "sdud", "2957a7f9-9a15-453e-9afd-3bbdcbac8fd3", 2026),
+    Dataset("nadac_2024", "nadac", "99315a95-37ac-4eee-946a-3c523b4c481e", 2024),
+    Dataset("nadac_2025", "nadac", "f38d0706-1239-442c-a3cc-40ef1b686ac0", 2025),
+    Dataset("nadac_2026", "nadac", "fbb83258-11c7-47f5-8b18-5f8e79f7e704", 2026),
+    Dataset("drug_products", "drug_products", "0ad65fe5-3ad3-5d79-a3f9-7893ded7963a"),
+]
+
+# Expected header of each kind of file, in order.
+COLUMNS = {
+    "sdud": [
+        "Utilization Type", "State", "NDC", "Labeler Code", "Product Code",
+        "Package Size", "Year", "Quarter", "Suppression Used", "Product Name",
+        "Units Reimbursed", "Number of Prescriptions", "Total Amount Reimbursed",
+        "Medicaid Amount Reimbursed", "Non Medicaid Amount Reimbursed",
+    ],
+    "nadac": [
+        "NDC Description", "NDC", "NADAC Per Unit", "Effective Date",
+        "Pricing Unit", "Pharmacy Type Indicator", "OTC", "Explanation Code",
+        "Classification for Rate Setting", "Corresponding Generic Drug NADAC Per Unit",
+        "Corresponding Generic Drug Effective Date", "As of Date",
+    ],
+    "drug_products": [
+        "Year", "Quarter", "Labeler Name", "NDC", "Labeler Code", "Product Code",
+        "Package Size Code", "Drug Category", "Drug Type Indicator",
+        "Termination Date", "Unit Type", "Units Per Pkg Size", "FDA Approval Date",
+        "Market Date", "FDA Therapeutic Equivalence Code", "FDA Product Name",
+        "Clotting Factor Indicator", "Pediatric Indicator", "Package Size Intro Date",
+        "Purchased Product Date", "COD Status", "FDA Application Number",
+        "Reactivation Date", "Line Extension Drug Indicator",
+    ],
+}
+
+
+def snake(column: str) -> str:
+    return column.strip().lower().replace(" ", "_")
