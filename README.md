@@ -69,7 +69,7 @@ python3.11 -m venv .venv
 .venv/bin/python -m pipeline.run
 ```
 
-A run downloads only files that changed, keeps every version in `data/raw/`, and builds the results in `data/audit.duckdb`. The first run also reads about 440 of Illinois's notices, one page per second, which takes about ten minutes. Later runs take about 10 seconds when nothing has changed. Add `--skip-download` to stay offline and use what is already saved. Run the tests with `.venv/bin/python -m pytest`.
+A run downloads only files that changed, keeps every version in `data/raw/`, and builds the results in `data/audit.duckdb`. The first run also reads about 440 of Illinois's notices, one page per second, which takes about ten minutes. Later runs take about 20 seconds when nothing has changed, and about two minutes once a week, when saved notices are checked for changes. Add `--skip-download` to stay offline and use what is already saved. Run the tests with `.venv/bin/python -m pytest`.
 
 | Table | What it holds |
 |---|---|
@@ -351,7 +351,7 @@ The last comparison shows what the cascade adds over Haiku alone: fewer bad appr
 
 **Insight checks:** every figure is correct, the cited source supports the claim, the story adds something the charts don't show, and the recommendation follows from the evidence.
 
-**Known gap in the checks:** they can miss part of one drug's data going missing. Simulated on 1,484 unflagged Illinois numbers, a 40% loss is caught 81% of the time and a 30% loss 28%. A loss also passes if other states really fell that quarter: Entresto could lose 47% in Q1 2026 unnoticed, because it fell 51% in the typical state.
+**Known gap in the checks:** they can miss part of one drug's data going missing. Simulated on 1,484 unflagged Illinois numbers with at least $600,000 the quarter before, a 40% loss is caught 81% of the time and a 30% loss 28%. Losses under $250,000 are never caught. A loss also passes if other states really fell that quarter: Entresto could lose 47% in Q1 2026 unnoticed, because it fell 51% in the typical state.
 
 ## Phases
 
