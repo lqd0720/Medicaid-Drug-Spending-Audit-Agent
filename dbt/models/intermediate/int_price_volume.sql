@@ -20,6 +20,8 @@ select
     state, drug, quarter_start,
     sum(case when u1 > 0 and u0 > 0 then (s1 / u1 - s0 / u0) * (u1 + u0) / 2 else 0 end) as price_effect,
     sum(case when u1 > 0 and u0 > 0 then (u1 - u0) * (s1 / u1 + s0 / u0) / 2 else s1 - s0 end) as volume_effect,
-    sum(case when u1 > 0 and u0 > 0 then (s1 + s0) / 2 end) as matched_spend
+    sum(case when u1 > 0 and u0 > 0 then (s1 + s0) / 2 end) as matched_spend,
+    -- The same use at last quarter's prices, so price_effect divided by it is the plain change in price
+    sum(case when u1 > 0 and u0 > 0 then s0 / u0 * (u1 + u0) / 2 end) as at_last_price
 from pairs
 group by all

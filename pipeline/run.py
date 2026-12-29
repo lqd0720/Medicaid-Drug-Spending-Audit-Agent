@@ -112,6 +112,9 @@ def main() -> int:
     except Exception as e:
         print(f"FAILED: {e}", file=sys.stderr)
         return 1
+    if not a.skip_dbt:
+        from report.build import refresh  # here, because the report reads results through this module
+        refresh(a.data_dir)
     return 0
 
 

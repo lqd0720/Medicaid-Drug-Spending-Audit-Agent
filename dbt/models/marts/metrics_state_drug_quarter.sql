@@ -75,7 +75,10 @@ compared as (
         m.hidden_row_share - p.hidden_row_share as hidden_row_share_change,
         case when m.spend is not null and p.spend is not null then v.price_effect end as price_effect,
         case when m.spend is not null and p.spend is not null then v.volume_effect end as volume_effect,
-        v.price_effect / nullif(v.matched_spend, 0) as price_change_pct
+        v.price_effect / nullif(v.at_last_price, 0) as price_change_pct,
+        -- Against the average of the two quarters, so that a rise and the fall that undoes it count the same.
+        -- Only for deciding what to flag: it isn't the change in price, and it can pass -100%
+        v.price_effect / nullif(v.matched_spend, 0) as price_shift
     from metrics m
     left join metrics p on p.state = m.state and p.drug = m.drug
         and p.quarter_start = m.quarter_start - interval 3 month
@@ -90,6 +93,7 @@ select
     -- The typical state: a middle value, so a few bad states can't move it
     median(spend_change_pct) over w as peer_spend_change_pct,
     median(price_change_pct) over w as peer_price_change_pct,
+    median(price_shift) over w as peer_price_shift,
     -- For the same drug codes. A code too few states report counts as the typical state's whole drug
     case when units_per_prescription is not null then
         (coalesce(typical_units, 0) + (prescriptions - coalesce(typical_prescriptions, 0)) * median(units_per_prescription) over w)

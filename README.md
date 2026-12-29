@@ -4,7 +4,7 @@ Two agents that audit and explain Medicaid drug spending data. The first works o
 
 It covers every drug Illinois Medicaid pays for. No drug is singled out: each report leads with whatever moved most that quarter.
 
-> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The audit agent and its handoff to the insight agent are written. The audit agent has its final score: on 14 cases it had never seen, it released no wrong numbers, against 2 for the simple SQL rules ([results](#final-score)). It has also reviewed the real held numbers: 93.9% of Q1 2026 spending is approved, and 65 cases wait for a person ([first audit](#first-audit)). The insight agent and report page are not built; see [Phases](#phases).
+> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The audit agent and its handoff to the insight agent are written. The audit agent has its final score: on 14 cases it had never seen, it released no wrong numbers, against 2 for the simple SQL rules ([results](#final-score)). It has also reviewed the real held numbers: 93.9% of Q1 2026 spending is approved, and 65 cases wait for a person ([first audit](#first-audit)). Every run now makes a [report page](#what-it-delivers) with the error report and the dashboard. The insight agent, which writes the story below them, is not built; see [Phases](#phases).
 
 ## Why
 
@@ -40,7 +40,7 @@ flowchart TD
 3. **Metrics:** build the metrics in dbt.
 4. **SQL checks:** flag odd numbers. Flagged numbers are held immediately. See [Checks](#checks).
 5. **Collect documents:** code checks official sites for new notices, saves the relevant ones and matches them to the flags. See [Document library](#document-library).
-6. **Audit agent:** starts only when the pipeline has completed, and reviews Illinois only, to keep costs low. On the dashboard, other states' held numbers stay out of the comparisons. Code gathers the basic evidence. All the held quarters of one drug are one case, because they often have one story. When a whole state is held for one reason, that is one case, not hundreds. The agent investigates each case with SQL first, then the document library, and searches online only as a last resort. Every flagged number gets its own result: real change (approved), data error or unclear.
+6. **Audit agent:** starts only when the pipeline has completed, and reviews Illinois only, to keep costs low. On the dashboard, the typical state counts every number other states reported, because nobody reviews theirs. Code gathers the basic evidence. All the held quarters of one drug are one case, because they often have one story. When a whole state is held for one reason, that is one case, not hundreds. The agent investigates each case with SQL first, then the document library, and searches online only as a last resort. Every flagged number gets its own result: real change (approved), data error or unclear.
 7. **Handoff:** code passes on what the audit agent found. See [Handoff](#handoff-from-the-audit-agent-to-the-insight-agent).
 8. **Insight agent:** starts only then. It tells the story behind the approved numbers, cites its sources and recommends next steps. It doesn't check the numbers again.
 
@@ -54,7 +54,7 @@ flowchart TD
 **Held numbers must not distort approved ones:**
 - A total is approved only if enough of the spend behind it is approved.
 - A change counts as approved only if the number is approved in both quarters.
-- Held movement is always shown beside approved movement. The checks hold the biggest movers on purpose, so approved numbers alone can point the wrong way: in Q1 2026 they are up $5.5 million in a year, while reported spending fell $14.1 million.
+- Held movement is always shown beside approved movement. The checks hold the biggest movers on purpose, so approved numbers alone can point the wrong way: before the largest ones were settled, Q1 2026 looked up $5.5 million in a year, while reported spending fell $14.1 million.
 - The insight agent may say a total rose or fell only if the held changes, added together, are too small to turn it around, and the reported totals point the same way.
 - The insight agent is told what is held, but not the values.
 - When a person approves a held number, the insight agent runs again.
@@ -91,6 +91,7 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 | `pipeline/` | Download, load, health check, drug lists, document library and the run command |
 | `dbt/` | Drug names and types, metrics and SQL checks. Limits are in `dbt_project.yml` |
 | `agent/` | The audit agent: its instructions, the evidence it is shown, its tools and limits, the code that checks its answers, and the handoff to the insight agent |
+| `report/` | The script that makes the report page, and the page's layout, styles and charts |
 | `evaluation/` | The 28 test cases, their answers, and the scripts that plant errors, run the agent and score results |
 | `tests/` | Checks of the code, on small made-up files |
 | `notes/` | What we learned about the data |
@@ -121,7 +122,7 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 1. **Code gathers the evidence** (`packet.py`): the drug's history, the rows behind the number, other states, similar drugs, the whole state's totals, the drug list and matching notices.
 2. **The agent decides**, or asks for more with a read-only query, a notice search or a notice. It gets 8 replies at most.
 3. **It cites at least two figures**, each one cell of a table. Code looks up every one again. If one is wrong, the agent has one more try; after that the number goes to a person.
-4. **Code tests every approval against its own reason** (`checks.py`). A "price change" must also show in other states or the national price, a cause that moved less than 10% explains nothing, a "switch" needs another drug of the same type to gain the patients, a "coverage change" needs a drug list change or a notice that names the drug, and a "new drug" must be first reported within the past year, growing in at least five other states, and cost about the same there. If large rows vanished while most states still report them, no reason is enough. The reason must also explain **every** check that flagged the number: more patients explain more spending, but not more units for each patient. So the agent can never approve a number flagged for its units per prescription, its price or cost against other states, hidden values or a CMS revision: no cause explains those. It can call it an error or leave it to a person. In Q1 2026 that is 47 of the 75 held numbers, with $32 million of the $78 million held. These checks can stop an approval but never make one.
+4. **Code tests every approval against its own reason** (`checks.py`). A "price change" must also show in other states or the national price, a cause that moved less than 10% explains nothing, a "switch" needs another drug of the same type to gain the patients, a "coverage change" needs a drug list change or a notice that names the drug, and a "new drug" must be first reported within the past year, growing in at least five other states, and cost about the same there. If large rows vanished while most states still report them, no reason is enough. The reason must also explain **every** check that flagged the number: more patients explain more spending, but not more units for each patient. So the agent can never approve a number flagged for its units per prescription, its price or cost against other states, hidden values or a CMS revision: no cause explains those. It can call it an error or leave it to a person. In Q1 2026 that is 47 of the 73 numbers still held, with $32 million of the $50 million held. These checks can stop an approval but never make one.
 
 A cut-off reply, a refusal, a limit or no answer all end the same way: the number stays held for a person. The agent can't open files, change data or see the simple rules' answers.
 
@@ -295,7 +296,7 @@ Three layers, from the whole file down to single numbers. Limits are starting po
 | `spend_change` | Spending moved more than 50% from last quarter, or by at least 0.5% of everything the state spends on drugs, or by more than 30% and at least 30 points more or less than in the typical state |
 | `missing_row` | A drug code and payment type that had $250,000 or more last quarter has no row at all now |
 | `spend_from_nothing` | Spending follows a quarter with none visible |
-| `price_change` | The price of the same products moved more than 15%, and by 15 points more or less than in the typical state |
+| `price_change` | The price of the same products moved more than 15%, and by 15 points more or less than in the typical state. Here a move is measured against the average of the two quarters, so rises and falls count alike |
 | `hidden_rows` | The share of hidden rows rose by more than 30 points while spending fell |
 | `state_prescriptions` | The state's prescriptions for all drugs rose or fell more than 15%. Holds every number in the state with spending this quarter or last |
 | `revision` | CMS revised it by more than 10% |
@@ -308,15 +309,25 @@ Amounts under $250,000 are skipped, except by `invalid_values`, `zero_spend` and
 
 ## What it delivers
 
-The intended reader is a state Medicaid pharmacy analyst. Each run produces one HTML page with three parts. It opens in any browser and needs no server.
+The intended reader is a state Medicaid pharmacy analyst. Each run produces one HTML page with three parts. The first two are built; the third waits for the insight agent.
 
-- Each run saves its own page, such as `reports/2026-12-27_2026-Q2.html`, and `reports/latest.html` is always the newest.
-- If the data hasn't changed, earlier agent results are reused, so rebuilding the page costs nothing.
-- Pages made from the demo copy are labeled "contains planted errors".
+```bash
+.venv/bin/python -m report.build --open   # make a page now and open it. Free, about 2 seconds
+```
+
+- **It is automatic.** The pipeline, the audit and the review command each make a new page when they finish, so the command above is only needed for an extra one.
+- **The page draws itself.** The script puts the results into the file as data, and the page's own code draws the charts from it. There is no chart library, server or internet connection, and the page blocks anything from outside.
+- **Every page is kept**, such as `reports/2026-12-28_203059_2026-Q1.html` (when it was made, then the quarter it shows). `reports/latest.html` is always the newest. Pages aren't uploaded to GitHub.
+- **Pages about a copy with planted errors carry a warning** and stay in that copy's folder, such as `data/demo/a/reports/`, so they can't replace the real one.
+- Every chart also opens as a table, and shows exact figures when you point at it. The page follows your light or dark setting and fits a phone.
 
 ### 1. Error report
 
-What needs fixing or attention, sorted by dollars affected. Each finding has a cause, evidence, affected numbers, severity and next step. Data errors are listed separately from unclear cases that need human review.
+What needs fixing or attention, sorted by the dollars in question. Each finding has a cause, evidence, severity and next step. Data errors are listed separately from cases that need human review, and a quarter held as a whole is one finding at the top. The three largest of each kind are shown; the rest open with a click.
+
+- **Severity** is the dollars in question as a share of the quarter's spending: high from 0.5%, medium from 0.1% (starting guesses).
+- **Every figure the agent cited is looked up again** when the page is made. One that no longer matches is left out, together with an explanation that quotes it.
+- **Approved after a review** is a list of its own, with the reason and who decided.
 
 ### 2. Dashboard
 
@@ -328,13 +339,13 @@ What needs fixing or attention, sorted by dollars affected. Each finding has a c
 | Line chart of total spend by quarter, against the typical state | What is the trend? |
 | Bars of spend by drug type | Where does the money go? |
 | Largest increases and decreases by drug, over a year, with held changes listed beside them | What is driving the change? |
-| Waterfall from last quarter to this one: price effect, volume effect, still in review | Is it price or use? |
+| Waterfall from last quarter to this one: price, amount used, still in review, hidden by CMS | Is it price or use? |
 | The biggest movers in Illinois against the typical state | Is it just Illinois, or everywhere? |
 | Stacked bars of spend approved, held and in review | How much can be trusted? |
 
 It shows the latest quarter with at least 90% of Illinois's spend approved after the audit. The share approved is always visible, so a partial total isn't mistaken for the full one.
 
-**Where that stands:** Q1 2026 is 93.9% approved, so the insight agent can cover it. Q2 2026 is fully held, because prescriptions for all drugs fell 29%. That problem will lead the error report.
+**Where that stands:** Q1 2026 is 93.9% approved, so the insight agent can cover it. Q2 2026 is fully held, because prescriptions for all drugs fell 29%. That problem leads the error report.
 
 ### 3. Story and recommendations
 
@@ -472,11 +483,13 @@ The agent then reviewed the 18 affected cases again, for $0.05:
 
   | Number | Decision | Why |
   |---|---|---|
-  | Jardiance, Q1 2026 | Real price cut | Price -57%, and -51% in the typical state; 50 of 51 other states fell sharply; prescriptions flat |
-  | Eliquis, Q1 2026 | Real price cut | Price -53%, and -47% in the typical state; 50 of 51 other states fell sharply; prescriptions +4% |
+  | Jardiance, Q1 2026 | Real price cut | Price -45%, and -41% in the typical state; 50 of 51 other states fell sharply; prescriptions flat |
+  | Eliquis, Q1 2026 | Real price cut | Price -42%, and -38% in the typical state; 50 of 51 other states fell sharply; prescriptions +4% |
   | Humira, Q3 2025 | Patients moved to Simlandi | Humira lost 2,650 prescriptions and Simlandi gained 1,652, at a steady price |
   | Humira, Q2 2025 | Patients moved to Simlandi | Humira lost 1,203 and Simlandi gained at least 771. Two hidden rows the quarter before hold at most 20. The rest of the fall isn't explained |
   | Vraylar, Q2 2025 | Left held | Prescriptions rose 36% only in Illinois, and nothing in the data says why |
+- **Price changes were overstated.** They were measured against the average of the two quarters and shown as if against the earlier one, so a 45% fall read as 57%. The percentage is now the plain change for the same products. What gets flagged still uses the old measure, because it treats a rise and the fall that undoes it alike; so no flag and no decision changed, and every approval still passes the code checks.
+- **A rebuild could cancel a decision by chance.** Totals ending in half a unit rounded up or down at random, which changes a number's fingerprint. They now round the same way every time.
 - **The same evidence can get two answers.** The first audit called all of Q2 2026 a data error (part of the state's data is missing). This time, with the same tables, the agent called it unclear. It stays held, and a person can still call it an error.
 - **Four fewer errors doesn't mean four false alarms fixed.** Two were Stelara. The other two, Avastin and Q2 2026, are now unclear.
 
@@ -516,5 +529,8 @@ The agent then reviewed the 18 affected cases again, for $0.05:
   - [x] The first audit of the real held numbers
   - [x] The largest ones are settled
   - [ ] Limited online search
-- [ ] **5. Insight agent and HTML page:** error report, dashboard, story and recommendations
+- [ ] **5. Insight agent and HTML page**
+  - [x] The page, with the error report and dashboard, and the script that makes a new one after every run
+  - [ ] The insight agent: three short stories per page, with no web search. It points to figures, and code fills them in
+  - [ ] A final round with full web search, compared with the version without it, to keep whichever is better
 - [ ] **6. Demo:** plant errors, run everything on the latest quarter and reveal the answer key

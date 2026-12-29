@@ -173,7 +173,11 @@ def main() -> int:
     p.add_argument("--dry-run", action="store_true", help="list the cases and send nothing")
     p.add_argument("--again", metavar="DRUG", action="append", default=[], help="review what the agent decided about this drug once more. Can be repeated")
     a = p.parse_args()
-    return run(a.data_dir, a.limit, a.dry_run, a.quarter, a.again)
+    code = run(a.data_dir, a.limit, a.dry_run, a.quarter, a.again)
+    if not a.dry_run:
+        from report.build import refresh  # here, because the report reads results through this module
+        refresh(a.data_dir)
+    return code
 
 
 if __name__ == "__main__":

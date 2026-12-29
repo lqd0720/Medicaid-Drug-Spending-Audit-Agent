@@ -17,6 +17,7 @@ import duckdb
 from pipeline.config import FOCUS_STATE, ROOT
 from pipeline.load import connect
 from pipeline.run import run_dbt
+from report.build import refresh
 
 from . import packet, rules, settings
 from .causes import ALL_CAUSES, CAUSES
@@ -230,6 +231,7 @@ def run(data_dir: Path, drug: str | None = None, only_list: bool = False, read=i
         with duckdb.connect(str(db), read_only=True) as con:
             approved, total = con.execute(share, [quarter]).fetchone()
         print(f"{quarter}: {approved / total:.1%} of spending is approved now.")
+        refresh(data_dir)
     return 0
 
 

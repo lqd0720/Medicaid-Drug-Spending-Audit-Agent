@@ -59,6 +59,8 @@ def build_copy(name: str, cases: list[Case], source: Path, target: Path) -> str:
             for case in planted:
                 action, drug, quarter, options = case.plant
                 ACTIONS[action](con, drug, quarter, **options)
+            # Pages about this copy carry a warning. The agent can't see this table, and it doesn't say what was planted
+            con.execute("create or replace table ops.planted as select now() as planted_at")
         run = subprocess.run([sys.executable, "-m", "pipeline.run", "--data-dir", str(target), "--skip-download"],
                              cwd=ROOT, capture_output=True, text=True)
         if run.returncode:

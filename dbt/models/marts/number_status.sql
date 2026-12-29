@@ -2,7 +2,8 @@
 -- or a person approves it. A number with no visible value has nothing to approve.
 --
 -- A decision counts only while its fingerprint matches: if CMS changes the number, or the one before it,
--- or another check flags it, the decision expires and the number is held again.
+-- or another check flags it, the decision expires and the number is held again. Units are added up with tiny
+-- differences from run to run, so they are rounded twice: otherwise a total ending in .5 could go either way.
 with numbers as (
     select
         m.state, m.drug, m.quarter_start, m.quarter, m.spend,
@@ -10,7 +11,7 @@ with numbers as (
         coalesce(bool_or(f.check_name = 'state_prescriptions'), false) as whole_state,
         md5(concat_ws('|',
             {% for t in ['m', 'b'] %}
-            coalesce({{ t }}.spend::varchar, '-'), coalesce(round({{ t }}.units)::varchar, '-'),
+            coalesce({{ t }}.spend::varchar, '-'), coalesce(round(round({{ t }}.units, 3))::varchar, '-'),
             coalesce({{ t }}.prescriptions::varchar, '-'), coalesce({{ t }}.hidden_rows::varchar, '-'),
             {% endfor %}
             coalesce(string_agg(f.check_name, ',' order by f.check_name), '-'))) as fingerprint

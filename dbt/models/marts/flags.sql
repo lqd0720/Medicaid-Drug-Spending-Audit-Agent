@@ -84,8 +84,8 @@ checks as (
         printf('Price of the same products moved %+.0f%% from last quarter; other states moved %+.0f%%',
                100 * price_change_pct, 100 * peer_price_change_pct)
     from m
-    where abs(price_change_pct) > {{ var('price_change') }}
-        and (few_peers or abs(price_change_pct - peer_price_change_pct) > {{ var('price_change') }})
+    where abs(price_shift) > {{ var('price_change') }}
+        and (few_peers or abs(price_shift - peer_price_shift) > {{ var('price_change') }})
         and greatest(spend, spend_last_quarter) >= {{ var('min_dollars') }} and not is_rest
 
     union all

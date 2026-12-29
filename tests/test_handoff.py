@@ -316,3 +316,10 @@ def test_a_stricter_check_also_reaches_earlier_approvals(cms, model, monkeypatch
     before = count()
     assert audit.run(cms.dir, 1.0) == 0 and count() == before  # a person's approval is not checked again
     assert status(cms, "Wegovy", "2026-Q1") == ("approved", None, "person")
+
+
+def test_a_halved_price_reads_as_half(made):
+    """The percentage people see is the plain change. Zepbound's price halved in every state, at the same use."""
+    with duckdb.connect(str(made.dir / "audit.duckdb"), read_only=True) as con:
+        mine, typical = con.execute("select price_change_pct, peer_price_change_pct from metrics_state_drug_quarter where state = 'IL' and drug = 'Zepbound' and quarter = '2025-Q3'").fetchone()
+    assert (mine, typical) == (pytest.approx(-0.5, abs=0.02), pytest.approx(-0.5, abs=0.02))
