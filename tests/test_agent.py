@@ -187,7 +187,6 @@ def test_an_approval_must_fit_its_cause(con):
     for cause in CAUSES["approve"]:  # no reason releases a wrong price
         assert approve(con, WRONG[0], cause, other_drug="Wegovy"), cause
         assert approve(con, {"drug": None, "quarter": "2025-Q2"}, cause), cause
-    assert approve(con, {"drug": "Bigpill", "quarter": "2025-Q2"}, "price_change").startswith("over $5 million")
     notices = {title: doc for doc, title in con.execute("select doc_id, title from notices").fetchall()}
     cite = lambda title: [{"doc_id": notices[title], "quote": "x"}]
     assert approve(con, ENDED, "coverage_change", notices=cite("Pharmacy update")) is None
@@ -329,3 +328,9 @@ def test_a_second_look_covers_the_whole_case():
     assert (out.cost, out.calls) == (3, 3)
     out = settle(job, first, Result("a", [], "refusal"))
     assert [x["to_person"] is None for x in out.answers] == [True, False, False] and out.answers[0]["cause"] == "incomplete_drug"
+
+
+def test_a_large_number_still_shows_what_is_wrong_with_its_cause(con, monkeypatch):
+    monkeypatch.setattr("agent.checks.HUMAN_OVER", 0)
+    assert "a person approves it" in approve(con, CUT, "price_change")  # everything else holds
+    assert "drug list" in approve(con, CUT, "coverage_change")

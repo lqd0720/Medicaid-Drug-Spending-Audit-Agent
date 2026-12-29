@@ -4,7 +4,7 @@ Two agents that audit and explain Medicaid drug spending data. The first works o
 
 It covers every drug Illinois Medicaid pays for. No drug is singled out: each report leads with whatever moved most that quarter.
 
-> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The audit agent and its handoff to the insight agent are written. The audit agent has its final score: on 14 cases it had never seen, it released no wrong numbers, against 2 for the simple SQL rules ([results](#final-score)). It has not reviewed the real held numbers yet. The insight agent and report page are not built; see [Phases](#phases).
+> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The audit agent and its handoff to the insight agent are written. The audit agent has its final score: on 14 cases it had never seen, it released no wrong numbers, against 2 for the simple SQL rules ([results](#final-score)). It has also reviewed the 92 real held numbers: 71 now wait for a person ([first audit](#first-audit)). The insight agent and report page are not built; see [Phases](#phases).
 
 ## Why
 
@@ -40,7 +40,7 @@ flowchart TD
 3. **Metrics:** build the metrics in dbt.
 4. **SQL checks:** flag odd numbers. Flagged numbers are held immediately. See [Checks](#checks).
 5. **Collect documents:** code checks official sites for new notices, saves the relevant ones and matches them to the flags. See [Document library](#document-library).
-6. **Audit agent:** starts only when the pipeline has completed, and reviews Illinois only, to keep costs low. On the dashboard, other states' held numbers stay out of the comparisons. Code groups related flags into cases and gathers the basic evidence. When a whole state is held for one reason, that is one case, not hundreds. The agent investigates each case with SQL first, then the document library, and searches online only as a last resort. Every flagged number gets its own result: real change (approved), data error or unclear.
+6. **Audit agent:** starts only when the pipeline has completed, and reviews Illinois only, to keep costs low. On the dashboard, other states' held numbers stay out of the comparisons. Code gathers the basic evidence for each held number, and each number is its own case. When a whole state is held for one reason, that is one case, not hundreds. The agent investigates each case with SQL first, then the document library, and searches online only as a last resort. Every flagged number gets its own result: real change (approved), data error or unclear.
 7. **Handoff:** code passes on what the audit agent found. See [Handoff](#handoff-from-the-audit-agent-to-the-insight-agent).
 8. **Insight agent:** starts only then. It tells the story behind the approved numbers, cites its sources and recommends next steps. It doesn't check the numbers again.
 
@@ -54,7 +54,7 @@ flowchart TD
 **Held numbers must not distort approved ones:**
 - A total is approved only if enough of the spend behind it is approved.
 - A change counts as approved only if the number is approved in both quarters.
-- Held movement is always shown beside approved movement. The checks hold the biggest movers on purpose, so approved numbers alone can point the wrong way: in Q1 2026 they are up $7.5 million in a year, while reported spending fell $14.1 million.
+- Held movement is always shown beside approved movement. The checks hold the biggest movers on purpose, so approved numbers alone can point the wrong way: in Q1 2026 they are up $7.8 million in a year, while reported spending fell $14.1 million.
 - The insight agent may say a total rose or fell only if the held changes, added together, are too small to turn it around, and the reported totals point the same way.
 - The insight agent is told what is held, but not the values.
 - When a person approves a held number, the insight agent runs again.
@@ -418,6 +418,30 @@ The whole system (Haiku with documents, plus the thin Sonnet layer) against the 
 - **The two misses:** one missing month of Invega, which it called unclear, so a person gets it; and a jump in Remodulin's price, which it called an error although the evidence doesn't settle it. Both numbers stay held.
 - **Sonnet looked at 4 cases and changed none of them.** It was 80% of the cost.
 
+### First audit
+
+The 92 real held numbers, reviewed on 2026-12-28 for $0.44:
+
+| Result | Numbers |
+|---|---|
+| Approved | 6 |
+| Likely data error | 15 |
+| Waiting for a person | 71 |
+
+**Why so many wait:** the agent itself wanted to approve 42, called 21 an error and was unsure about 29.
+
+| Reason | Numbers |
+|---|---|
+| The agent isn't sure | 29 |
+| Code found that the figures don't support the agent's reason for approving | 26 |
+| Haiku and the simple rules name different causes, and the 5 second looks were used up | 9 |
+| Over $5 million | 7 |
+
+- **The test cases didn't predict this.** Code turned down no other approvals there, because the cases were larger and clearer than most real ones. Most of the numbers waiting are small.
+- **Few of them matter for the report.** Q1 2026 is 89.3% approved, and either of the two largest, Jardiance or Eliquis, would take it past 90%.
+- **The agent isn't consistent when one problem spans several quarters.** Stelara has had about 3 units per prescription in most quarters, against 1 elsewhere, and got three different verdicts, because each quarter is its own case.
+- **It can read too much into a date.** It took March 2025, the date of the oldest saved drug list, for a change in coverage of Humira and Vraylar. Code caught it, and both wait for a person.
+
 **Insight checks:** every figure is correct, the cited source supports the claim, the story adds something the charts don't show, and the recommendation follows from the evidence.
 
 **Practice result:** on the 14 practice cases, one full run gave no bad approvals and no false alarms, and all 99 cited figures matched. The final answers were right on 10 of 14, and the agent's own answers on 11 of 14, before code sent an approval over $5 million to a person. These cases were used to improve the agent, so this is not its score. One of the misses varies between runs: Avastin was called a data error once and unclear in 11 other tries. Sonnet looked at 3 of the cases, in two runs. It agreed with Haiku on every verdict, and corrected one cause: a drug whose sales were filed under another drug.
@@ -437,7 +461,8 @@ The whole system (Haiku with documents, plus the thin Sonnet layer) against the 
   - [x] Improve the instructions on the practice half of the cases
   - [x] Score the whole system on the final half
   - [x] The human review command
-  - [ ] The first audit of the real held numbers
+  - [x] The first audit of the real held numbers
+  - [ ] A person settles the largest ones
   - [ ] Limited online search
 - [ ] **5. Insight agent and HTML page:** error report, dashboard, story and recommendations
 - [ ] **6. Demo:** plant errors, run everything on the latest quarter and reveal the answer key

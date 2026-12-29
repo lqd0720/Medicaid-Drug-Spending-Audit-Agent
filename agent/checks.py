@@ -119,8 +119,6 @@ def approval_problem(con, number: Number, finding: dict) -> str | None:
         return f"the number includes impossible or missing values ({', '.join(sorted(bad))})"
     if spend is None:
         return "every value is hidden"
-    if spend > HUMAN_OVER:
-        return f"over ${HUMAN_OVER / 1e6:.0f} million, so a person approves it"
     repeated, = one("""select count(*) from (select 1 from illinois_rows where drug = ? and quarter = ?
         and file_version = 'current' group by drug_code, payment_type having count(*) > 1)""", [drug, q])
     if repeated:
@@ -201,6 +199,8 @@ def approval_problem(con, number: Number, finding: dict) -> str | None:
         if not (earlier and spend_before is not None and abs(spend / earlier - 1) <= 0.25
                 and min(abs(spend_before / earlier - 1), abs(spend_before / spend - 1)) > 0.3):
             return "this quarter doesn't match the one before last"
+    if spend > HUMAN_OVER:  # last, so that a person is told first if the cause doesn't hold
+        return f"over ${HUMAN_OVER / 1e6:.0f} million, so a person approves it"
     return None
 
 
