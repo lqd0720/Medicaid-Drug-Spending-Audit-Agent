@@ -4,7 +4,7 @@ Two agents that audit and explain Medicaid drug spending data. The first works o
 
 It covers every drug Illinois Medicaid pays for. No drug is singled out: each report leads with whatever moved most that quarter.
 
-> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The audit agent and its handoff to the insight agent are written. The audit agent has its final score: on 14 cases it had never seen, it released no wrong numbers, against 2 for the simple SQL rules ([results](#final-score)). It has also reviewed the real held numbers: 90.4% of Q1 2026 spending is approved, and 68 cases wait for a person ([first audit](#first-audit)). The insight agent and report page are not built; see [Phases](#phases).
+> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The audit agent and its handoff to the insight agent are written. The audit agent has its final score: on 14 cases it had never seen, it released no wrong numbers, against 2 for the simple SQL rules ([results](#final-score)). It has also reviewed the real held numbers: 90.3% of Q1 2026 spending is approved, and 69 cases wait for a person ([first audit](#first-audit)). The insight agent and report page are not built; see [Phases](#phases).
 
 ## Why
 
@@ -54,7 +54,7 @@ flowchart TD
 **Held numbers must not distort approved ones:**
 - A total is approved only if enough of the spend behind it is approved.
 - A change counts as approved only if the number is approved in both quarters.
-- Held movement is always shown beside approved movement. The checks hold the biggest movers on purpose, so approved numbers alone can point the wrong way: in Q1 2026 they are up $4.0 million in a year, while reported spending fell $14.1 million.
+- Held movement is always shown beside approved movement. The checks hold the biggest movers on purpose, so approved numbers alone can point the wrong way: in Q1 2026 they are up $5.5 million in a year, while reported spending fell $14.1 million.
 - The insight agent may say a total rose or fell only if the held changes, added together, are too small to turn it around, and the reported totals point the same way.
 - The insight agent is told what is held, but not the values.
 - When a person approves a held number, the insight agent runs again.
@@ -115,13 +115,13 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
   2. **Saved notices** in the document library, which cost nothing to search.
   3. **Online search** (planned), allowed by code only if the case would otherwise be unclear and the missing piece is a policy or event. Official sites only, at most two searches per case. Pages it uses are saved to the library and reused.
 - A web page can't get a number approved by itself. The data has to agree.
-- Each case and each run has a spending limit. Before every call, code sets aside the most that call could cost, so a run can't pass its limit.
+- Each case and each run has a spending limit. Before every call, code sets aside the most that call could cost, so a run can't pass its limit. A call that doesn't fit beside the ones still running waits for them.
 
 **How one case works** (`agent/investigate.py`)
 1. **Code gathers the evidence** (`packet.py`): the drug's history, the rows behind the number, other states, similar drugs, the whole state's totals, the drug list and matching notices.
 2. **The agent decides**, or asks for more with a read-only query, a notice search or a notice. It gets 8 replies at most.
 3. **It cites at least two figures**, each one cell of a table. Code looks up every one again. If one is wrong, the agent has one more try; after that the number goes to a person.
-4. **Code tests every approval against its own reason** (`checks.py`). A "price change" must also show in other states or the national price, a cause that moved less than 10% explains nothing, a "switch" needs another drug of the same type to gain the patients, a "coverage change" needs a drug list change or a notice that names the drug, and a "new drug" must be first reported within the past year, growing in at least five other states, and cost about the same there. If large rows vanished while most states still report them, no reason is enough. These checks can stop an approval but never make one.
+4. **Code tests every approval against its own reason** (`checks.py`). A "price change" must also show in other states or the national price, a cause that moved less than 10% explains nothing, a "switch" needs another drug of the same type to gain the patients, a "coverage change" needs a drug list change or a notice that names the drug, and a "new drug" must be first reported within the past year, growing in at least five other states, and cost about the same there. If large rows vanished while most states still report them, no reason is enough. The reason must also explain **every** check that flagged the number: more patients explain more spending, but not more units for each patient. Nothing explains hidden values, because nobody can see them. These checks can stop an approval but never make one.
 
 A cut-off reply, a refusal, a limit or no answer all end the same way: the number stays held for a person. The agent can't open files, change data or see the simple rules' answers.
 
@@ -151,7 +151,7 @@ Decisions are saved in `ops.decisions`, outside dbt, so a pipeline run never los
 .venv/bin/python -m agent.handoff         # show what the insight agent would get. Free
 ```
 
-The audit takes the newest quarter that isn't held as a whole, any later quarter that is (as one case), and held numbers from the year before that belong to the drugs that moved most. A number is reviewed again only if it changed or other checks flag it, or with `--again`, which never touches a person's decision.
+The audit takes the newest quarter that isn't held as a whole, any later quarter that is (as one case), and held numbers from the year before that belong to the drugs that moved most. A number is reviewed again only if it changed or other checks flag it, or with `--again`, which never touches a person's decision. Every run also puts the agent's earlier approvals through the code checks again, for free, so a stricter check reaches them too.
 
 **Human review:** `agent.human` shows one number at a time, the newest quarter first and the largest amounts first. Each comes with why it was flagged, what the simple rules say, and the agent's answer with its figures. You approve it, call it an error or skip it, and you can open the full evidence tables.
 - It says when 90% is approved. You can stop there: what you skip stays held and out of the insights.
@@ -334,7 +334,7 @@ What needs fixing or attention, sorted by dollars affected. Each finding has a c
 
 It shows the latest quarter with at least 90% of Illinois's spend approved after the audit. The share approved is always visible, so a partial total isn't mistaken for the full one.
 
-**Where that stands:** Q1 2026 is 90.4% approved, so the insight agent can cover it. Q2 2026 is fully held, because prescriptions for all drugs fell 29%. That problem will lead the error report.
+**Where that stands:** Q1 2026 is 90.3% approved, so the insight agent can cover it. Q2 2026 is fully held, because prescriptions for all drugs fell 29%. That problem will lead the error report.
 
 ### 3. Story and recommendations
 
@@ -466,14 +466,28 @@ The agent then reviewed the 18 affected cases again, for $0.05:
 - **Q1 2026 passed 90% because a check was wrong, not because someone reviewed more.** Stelara's $8.6 million is no longer flagged.
 - **The units check now holds 121 Illinois numbers instead of 167.** It dropped 64 that are normal for their codes and found 18 that comparing whole drugs had hidden, such as Zubsolv.
 - **"New drug" released four numbers:** Yeztugo, Sephience, Modeyso and Jascayd. Code turned it down for Voyxact, because other states' values are still hidden.
-- **One earlier approval was wrong to rely on.** Vyjuvek had been approved as a change in use, but Illinois reports 3.7 units per prescription and other states 1.2. It waits for a person now, but only because the agent answered differently: code still accepts a reason that doesn't explain why the number was flagged. Only "new drug" has to.
+- **One earlier approval was wrong to rely on.** Vyjuvek had been approved as a change in use, but Illinois reports 3.7 units per prescription and other states 1.2. It waits for a person now. That showed a gap: the reason explained one of its two flags, and code accepted it. An approval must now explain every flag. That also sent Ravicti ($0.8 million) back to a person, because half of its rows are hidden: 90.3% is approved since, and 69 cases wait.
 - **Humira got worse.** It is one of the test cases: its fall in Q3 2025 is patients moving to rivals. The first audit got that right. Reviewed together with Q2, the agent calls both quarters unclear. One run can't show whether grouping, the new instructions or chance caused it. Both are over $5 million, so a person decides either way.
 - **The same evidence can get two answers.** The first audit called all of Q2 2026 a data error (part of the state's data is missing). This time, with the same tables, the agent called it unclear. It stays held, and a person can still call it an error.
 - **Four fewer errors doesn't mean four false alarms fixed.** Two were Stelara. The other two, Avastin and Q2 2026, are now unclear.
 
 **Insight checks:** every figure is correct, the cited source supports the claim, the story adds something the charts don't show, and the recommendation follows from the evidence.
 
-**Practice result:** on the 14 practice cases, one full run gave no bad approvals and no false alarms, and all 99 cited figures matched. The final answers were right on 10 of 14, and the agent's own answers on 11 of 14, before code sent an approval over $5 million to a person. These cases were used to improve the agent, so this is not its score. One of the misses varies between runs: Avastin was called a data error once and unclear in 11 other tries. Sonnet looked at 3 of the cases, in two runs. It agreed with Haiku on every verdict, and corrected one cause: a drug whose sales were filed under another drug.
+**Practice result:** the 14 practice cases, one full run per version. These cases were used to improve the agent, so this is not its score.
+
+| | Before the fixes | After the fixes and the stricter approval rule |
+|---|---|---|
+| Bad approvals | 0 of 10 | 0 of 10 |
+| Right verdict and cause, agent's own answers | 11 of 14 (79%) | 12 of 14 (86%) |
+| Right verdict and cause, whole system | 10 of 14 (71%) | 11 of 14 (79%) |
+| False alarms | 0 of 4 | 0 of 4 |
+| Cited figures that match | 99 of 99 | 104 of 104 |
+
+- **Nothing broke, but this doesn't show that the agent got better.** The one extra right answer is Avastin, which varies between runs: a data error once, unclear in 12 other tries.
+- **The practice cases don't test the fixes themselves.** None of them has several quarters of one drug or a new drug.
+- **One case was run again**, because the spending limit cut off its second look. Its first answers were already right.
+- **The two misses of the agent's own answers:** a price 12% too high, which no SQL check flags, and Xifaxan, whose lost coverage no Illinois document explains.
+- **Sonnet has looked at the same 3 cases each time.** It agreed with Haiku on every verdict, and once corrected a cause: a drug whose sales were filed under another drug.
 
 **Known gap in the checks:** they can miss part of one drug's data going missing. Simulated on 1,484 unflagged Illinois numbers with at least $600,000 the quarter before, a 40% loss is caught 81% of the time and a 30% loss 28%. Losses under $250,000 are never caught. A loss also passes if every row is still there and other states really fell that quarter.
 

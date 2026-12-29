@@ -18,26 +18,35 @@ from .data import BadQuery
 
 
 class Budget:
-    """Money spent, shared by every case in a run. Each call first sets aside the most it could cost."""
+    """Money spent, shared by every case in a run. Each call first sets aside the most it could cost.
+
+    A call usually costs far less than that. So one that doesn't fit beside the calls still running waits for them.
+    """
 
     def __init__(self, limit: float):
-        self.limit, self.spent, self.held, self._lock = limit, 0.0, 0.0, threading.Lock()
+        self.limit, self.spent, self.held, self.running, self._change = limit, 0.0, 0.0, 0, threading.Condition()
 
     def reserve(self, most: float) -> bool:
-        with self._lock:
-            if self.spent + self.held + most > self.limit:
-                return False
+        with self._change:
+            while self.spent + self.held + most > self.limit:
+                if not self.running or self.spent + most > self.limit:
+                    return False
+                self._change.wait()
             self.held += most
+            self.running += 1
             return True
 
     def settle(self, most: float, spent: float) -> None:
-        with self._lock:
+        with self._change:
             self.held -= most
+            self.running -= 1
             self.spent += spent
+            self._change.notify_all()
 
     def stop(self) -> None:
-        with self._lock:
+        with self._change:
             self.limit = 0.0
+            self._change.notify_all()
 
 
 def most(model: settings.Model, tokens: int) -> float:

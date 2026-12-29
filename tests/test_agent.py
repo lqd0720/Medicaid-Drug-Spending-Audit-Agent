@@ -1,5 +1,6 @@
 """The agent's limits, tested offline: a stand-in answers instead of the model, so no test costs money."""
 import json
+import threading
 from dataclasses import replace
 from datetime import datetime
 
@@ -385,3 +386,30 @@ def test_the_first_saved_drug_list_is_not_shown_as_a_change(folder):
     packet.drug_list(con, case, "Wegovy", ())
     table, = case.tables.values()
     assert [r[table.columns.index("first_listed")] for r in table.rows] == ["already on the first saved list, 2025-03-13", "2026-01-01"]
+
+
+def test_a_call_waits_for_the_others_before_it_gives_up():
+    def ask_for(budget, most):
+        got = []
+        thread = threading.Thread(target=lambda: got.append(budget.reserve(most)), daemon=True)
+        thread.start()
+        thread.join(0.3)
+        return got, thread
+
+    budget = Budget(1.0)
+    assert budget.reserve(0.6)
+    got, thread = ask_for(budget, 0.6)
+    assert got == []                 # it doesn't fit now, but may when the first call turns out cheap
+    budget.settle(0.6, 0.1)
+    thread.join(5)
+    assert got == [True] and budget.spent + budget.held <= budget.limit
+    assert ask_for(budget, 0.95)[0] == [False]  # it can never fit
+    got, thread = ask_for(budget, 0.8)
+    budget.settle(0.6, 0.3)          # the second call was dear, so now it can't fit
+    thread.join(5)
+    assert got == [False]
+    assert budget.reserve(0.5)
+    got, thread = ask_for(budget, 0.5)
+    budget.stop()                    # an error ends the run: nobody is left waiting
+    thread.join(5)
+    assert got == [False]
