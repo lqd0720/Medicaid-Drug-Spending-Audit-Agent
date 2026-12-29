@@ -1,5 +1,6 @@
 """The agent's limits, tested offline: a stand-in answers instead of the model, so no test costs money."""
 import json
+from dataclasses import replace
 from datetime import datetime
 
 import anthropic
@@ -13,7 +14,7 @@ from agent import packet, settings
 from agent.causes import CAUSES
 from agent.checks import approval_problem
 from agent.data import BadQuery, open_data, query
-from agent.investigate import Budget, investigate, most, save, tools
+from agent.investigate import Budget, Job, dollars, investigate, most, review, save, tools
 from pipeline import documents
 from pipeline.run import run
 
@@ -77,7 +78,7 @@ class Service:
             return httpx2.Response(self.status, json={"type": "error", "error": {"type": "x", "message": "x"}})
         stop, *content = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
         return httpx2.Response(200, json={
-            "id": "msg", "type": "message", "role": "assistant", "model": settings.MODEL, "content": content, "stop_reason": stop,
+            "id": "msg", "type": "message", "role": "assistant", "model": settings.FIRST.id, "content": content, "stop_reason": stop,
             "stop_sequence": None, "usage": {"input_tokens": 1000, "output_tokens": 1000, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 1000}})
 
 
@@ -107,7 +108,7 @@ def test_a_supported_finding_is_recorded(con):
     first, second = service.asked
     assert second["messages"][:1] == first["messages"]  # history is only ever added to
     assert second["messages"][1]["content"][0] == {"type": "thinking", "thinking": "", "signature": "s"}
-    assert (first["model"], first["output_config"], first["max_tokens"]) == (settings.MODEL, {"effort": settings.EFFORT}, settings.MAX_TOKENS)
+    assert (first["model"], first["output_config"], first["max_tokens"]) == (settings.FIRST.id, {"effort": "medium"}, settings.MAX_TOKENS)
     assert first["system"][0]["cache_control"] and all(t["strict"] for t in first["tools"])
 
 
@@ -153,25 +154,25 @@ def test_whatever_goes_wrong_the_number_stays_held(con):
     assert result.answers == [] and result.calls == 2  # one reminder, then a person
     assert ask(con, ("end_turn",))[0].answers == []  # a reply with nothing in it
     result, _ = ask(con, ("tool_use", use("run_sql", sql="select 1 as a", why="again")))
-    assert result.answers == [] and result.calls == settings.MAX_CALLS
+    assert result.answers == [] and result.calls == settings.FIRST.max_calls
     assert "unavailable" in ask(con, ("end_turn",), status=529)[0].stopped
     with pytest.raises(anthropic.AuthenticationError):  # a bad key stops the run
         ask(con, ("end_turn",), status=401)
 
 
-def test_spending_never_passes_the_limits(con, monkeypatch):
+def test_spending_never_passes_the_limits(con):
     again = ("tool_use", use("run_sql", sql="select 1 as a", why="again"))
-    one = most(settings.MODEL)
-    result, service = ask(con, again, budget=Budget(one * 0.9))
+    one = most(settings.FIRST, 20_000)  # more than a first prompt can have here
+    result, service = ask(con, again, budget=Budget(one * 0.5))
     assert (result.calls, service.asked, result.stopped) == (0, [], "the run reached its spending limit")
-    budget = Budget(one * 1.05)
+    budget = Budget(one * 1.2)
     result, _ = ask(con, again, budget=budget)
-    assert budget.spent <= budget.limit and budget.held == pytest.approx(0) and result.calls < settings.MAX_CALLS
-    monkeypatch.setattr(settings, "CASE_LIMIT", one * 1.05)
-    result, _ = ask(con, again)
-    assert result.stopped == "the case reached its spending limit" and result.cost <= settings.CASE_LIMIT
+    assert budget.spent <= budget.limit and budget.held == pytest.approx(0) and 0 < result.calls < settings.FIRST.max_calls
+    small = replace(settings.FIRST, case_limit=one * 1.2)
+    result = investigate(Service(again).client, con, "c07", WRONG, Budget(1), True, small)
+    assert result.stopped == "the case reached its spending limit" and 0 < result.cost <= small.case_limit
     huge, service = ask(con, ("tool_use", use("run_sql", sql="select repeat('x', 1000000) as a", why="w")), ("end_turn",))
-    assert len(service.asked) == 2 and len(json.dumps(service.asked[1]["messages"][-1])) < 2 * settings.MAX_RESULT
+    assert len(service.asked) == 3 and len(json.dumps(service.asked[1]["messages"][-1])) < 2 * settings.MAX_RESULT
 
 
 def approve(con, number, cause, **extra):
@@ -239,3 +240,80 @@ def test_a_switch_must_look_like_patients_moving(folder):
     for cause in CAUSES["approve"]:  # part of the data is missing, whatever the agent calls it
         assert "most states still report" in outcome(row_gone=True, cause=cause)
     assert outcome(row_gone=True, states_now=3) is None  # the product was withdrawn everywhere
+
+
+class Two:
+    """Stands in for both models. Each gives the same finding every time: (verdict, cause)."""
+
+    def __init__(self, first, second):
+        self.says, self.asked = {settings.FIRST.id: first, settings.SECOND.id: second}, []
+        self.client = anthropic.Anthropic(api_key="test", max_retries=0, base_url="http://offline.test",
+                                          http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(self.answer)))
+
+    def answer(self, request):
+        body = json.loads(request.content)
+        self.asked.append(body)
+        said = self.says[body["model"]]
+        if said is None:
+            return httpx2.Response(200, json=reply(body["model"], "refusal"))
+        return httpx2.Response(200, json=reply(body["model"], "tool_use", use("submit_findings", findings=[finding(*said)])))
+
+    def second(self):
+        return [b for b in self.asked if b["model"] == settings.SECOND.id]
+
+
+def reply(model, stop, *content):
+    return {"id": "msg", "type": "message", "role": "assistant", "model": model, "content": content, "stop_reason": stop, "stop_sequence": None,
+            "usage": {"input_tokens": 1000, "output_tokens": 1000}}
+
+
+def cascade(con, tmp_path, first, second, rule, cases=1, numbers=WRONG):
+    model, settled = Two(first, second), {}
+    jobs = [Job(f"c{i:02d}", con, f"c{i:02d}", numbers, [rule] * len(numbers)) for i in range(cases)]
+    error = review(model.client, jobs, Budget(5), True, tmp_path, lambda job, r: settled.__setitem__(job.name, r))
+    assert error is None and len(settled) == cases
+    return model, [settled[j.name].answers[0] for j in jobs]
+
+
+WRONG_PRICE, WRONG_UNITS, SWITCH = ("data error", "wrong_price"), ("data error", "wrong_units"), ("approve", "switched_drug")
+
+
+def test_only_disputed_answers_get_a_second_look(con, tmp_path):
+    for first, rule, looks in ((WRONG_PRICE, WRONG_PRICE, 0), (WRONG_PRICE, WRONG_UNITS, 1), (WRONG_PRICE, ("approve", "use_change"), 1),
+                               (WRONG_PRICE, ("unclear", "no_explanation"), 0),              # the rules name no cause
+                               (("unclear", "no_explanation"), WRONG_PRICE, 0),              # doubtful: straight to a person
+                               (("approve", "price_change"), WRONG_PRICE, 0),                # code refused the approval: the same
+                               (("data error", "duplicate_rows"), ("data error", "impossible_values"), 0)):  # one SQL check covers both
+        model, (answer,) = cascade(con, tmp_path, first, WRONG_UNITS, rule)
+        assert len(model.second()) == looks and answer["moved_up"] == bool(looks), (first, rule)
+        assert answer["model"] == (settings.SECOND.id if looks else settings.FIRST.id)
+    # The second model gets the same case, and nothing about what the first one or the rules said
+    model, (answer,) = cascade(con, tmp_path, WRONG_PRICE, WRONG_UNITS, SWITCH)
+    first, second = model.asked
+    assert second["messages"] == first["messages"] and (answer["cause"], answer["first_cause"]) == ("wrong_units", "wrong_price")
+
+
+def test_the_largest_disputes_go_first_and_the_rest_to_a_person(con, tmp_path, monkeypatch):
+    model, answers = cascade(con, tmp_path, WRONG_PRICE, WRONG_PRICE, WRONG_UNITS, cases=settings.MAX_SECOND + 2)
+    assert len(model.second()) == settings.MAX_SECOND
+    assert [a["verdict"] for a in answers] == ["data error"] * settings.MAX_SECOND + ["unclear"] * 2
+    assert "second look" in answers[-1]["to_person"] and answers[-1]["agent_verdict"] == "data error"
+    with monkeypatch.context() as m:  # the first two cases are now the smallest
+        m.setattr("agent.investigate.dollars", lambda job: int(job.name[1:]))
+        _, answers = cascade(con, tmp_path, WRONG_PRICE, WRONG_PRICE, WRONG_UNITS, cases=settings.MAX_SECOND + 2)
+    assert [a["moved_up"] for a in answers] == [False] * 2 + [True] * settings.MAX_SECOND
+    small, large = [{"drug": "Zepbound", "quarter": "2025-Q2"}], WRONG
+    jobs = [Job(name, con, name, n, [WRONG_UNITS]) for name, n in (("a", small), ("b", large), ("c", [{"drug": None, "quarter": "2025-Q2"}]))]
+    assert dollars(jobs[0]) < dollars(jobs[1]) < dollars(jobs[2])
+
+
+def test_the_second_look_cannot_release_a_number_alone(con, tmp_path, monkeypatch):
+    monkeypatch.setattr("agent.investigate.approval_problem", lambda *_: None)  # as if code had no objection
+    _, (answer,) = cascade(con, tmp_path, WRONG_PRICE, SWITCH, WRONG_UNITS)
+    assert answer["verdict"] == "unclear" and "only the second look" in answer["to_person"]
+    _, (answer,) = cascade(con, tmp_path, WRONG_PRICE, SWITCH, ("approve", "use_change"))
+    assert answer["verdict"] == "approve"  # the rules said so too
+    _, (answer,) = cascade(con, tmp_path, SWITCH, None, WRONG_UNITS)
+    assert answer["verdict"] == "unclear" and "no answer" in answer["to_person"]  # the first answer doesn't stand
+    _, (answer,) = cascade(con, tmp_path, SWITCH, WRONG_UNITS, WRONG_UNITS)
+    assert (answer["verdict"], answer["cause"]) == WRONG_UNITS

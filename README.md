@@ -4,7 +4,7 @@ Two agents that audit and explain Medicaid drug spending data. The first works o
 
 It covers every drug Illinois Medicaid pays for. No drug is singled out: each report leads with whatever moved most that quarter.
 
-> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The audit agent and its handoff to the insight agent are written. The audit agent has been tried on 4 practice cases with the real model; the Sonnet step is next, and the full test comes after it. The insight agent and report page are not built; see [Phases](#phases).
+> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The audit agent and its handoff to the insight agent are written. The audit agent has been tried on 8 practice cases with the real model. The Sonnet step is built and tested offline; the full test comes after the practice cases. The insight agent and report page are not built; see [Phases](#phases).
 
 ## Why
 
@@ -176,9 +176,11 @@ flowchart LR
 - Haiku's evidence passed the code checks, so the disagreement is about judgment, not missing facts
 - it is among the 5 largest such cases in the run, by dollars; the rest go to a person
 
-Sonnet gets one try per case. Code makes these choices, never a model, because a weak model can be sure of a wrong answer.
+Two causes count as the same when one SQL check covers both: impossible values and rows counted twice.
 
-**Rough cost of a run**, to be replaced with measured figures: about $1 for 80 cases on Haiku, plus at most about $1.25 for 5 on Sonnet. Each run also has a spending limit. Cases are reviewed from the largest dollars down, so if the limit is reached, only the smallest are left, and they stay held.
+Sonnet gets one try per case. It sees the same case from the start, not what Haiku or the rules said, and its answer goes through the same code checks. **It can't release a number alone:** if neither Haiku nor the rules would approve it, a person decides. If it gives no answer, a person decides too. Code makes these choices, never a model, because a weak model can be sure of a wrong answer.
+
+**Rough cost of a run:** Haiku cost about a quarter of a cent per case on the first 8 practice cases, so a full review of 92 cases should be about $0.25. Sonnet hasn't been measured yet; the estimate is up to $0.30 for 5 cases. Each run also has a spending limit. Cases are reviewed from the largest dollars down, so if the limit is reached, only the smallest are left, and they stay held.
 
 The insight agent makes only a few calls per run, on Haiku. Model names and limits are settings. Fine-tuning is not planned.
 
@@ -359,6 +361,7 @@ To run the audit agent on the cases, install the `ant` command line tool and sig
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 .venv/bin/python -m evaluation.ask --half tune --dry-run             # rough cost, free
 .venv/bin/python -m evaluation.ask --half tune --cases 4 --limit 0.20   # four cases, 20 cents at most
+.venv/bin/python -m evaluation.ask --half tune --only c07,c12         # only these cases
 .venv/bin/python -m evaluation.ask --half tune --no-notices          # without official documents
 .venv/bin/python -m evaluation.score data/evaluation/runs/<run>/answers.json --half tune --details
 ```
@@ -404,7 +407,7 @@ Bad approvals matter most, because an approved error ends up in the insights. Se
   - [x] The Haiku agent, its code checks and spending limits, tested offline
   - [x] First try with the real model: 4 practice cases, about a quarter of a cent each
   - [x] Save its decisions, release approved numbers, and pass causes and evidence to the insight agent
-  - [ ] The thin Sonnet layer
+  - [x] The thin Sonnet layer, tested offline
   - [ ] Improve the instructions on half of the cases, then score the whole system on the other half
   - [ ] The human review command
   - [ ] Limited online search

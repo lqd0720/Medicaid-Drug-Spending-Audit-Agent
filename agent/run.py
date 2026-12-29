@@ -17,7 +17,7 @@ from pipeline.config import FOCUS_STATE, ROOT
 from pipeline.load import connect
 from pipeline.run import run_dbt
 
-from . import settings
+from . import rules, settings
 from .data import open_data
 from .investigate import Budget, Job, Result, estimate, review
 
@@ -75,7 +75,7 @@ def save_decisions(data_dir: Path, run_id: str, marks: dict, numbers: list[dict]
                     ? as agent_verdict, ? as agent_cause, ? as model, ? as run_id""",
                 [FOCUS_STATE, x["drug"], x["quarter"], marks[x["drug"], x["quarter"]], x["verdict"], x["cause"], x.get("other_drug") or None,
                  x.get("official", False), json.dumps(x.get("evidence", [])), json.dumps(x.get("notices", [])), x.get("explanation"), x["to_person"],
-                 x.get("agent_verdict"), x.get("agent_cause"), settings.MODEL, run_id])
+                 x.get("agent_verdict"), x.get("agent_cause"), x.get("model", settings.FIRST.id), run_id])
 
 
 def run(data_dir: Path, limit: float, dry_run: bool = False, quarter: str | None = None) -> int:
@@ -87,16 +87,17 @@ def run(data_dir: Path, limit: float, dry_run: bool = False, quarter: str | None
             return 1
         quarter = quarter or newest_quarter(con)
         numbers = to_review(con, quarter)
+        said = [rules.answer(con, n["drug"], n["quarter"]) for n in numbers]
     marks = {(n["drug"], n["quarter"]): n.pop("fingerprint") for n in numbers}
     data = open_data(db)
-    jobs = [Job(f"c{i:03d}", data, f"c{i:03d}", [n]) for i, n in enumerate(numbers, 1)]
+    jobs = [Job(f"c{i:03d}", data, f"c{i:03d}", [n], [r]) for i, (n, r) in enumerate(zip(numbers, said), 1)]
     if dry_run:
-        print(f"{quarter}: {len(jobs)} cases to review, about ${estimate(jobs, True):.2f} on {settings.MODEL}. A rough guess until it is measured. Nothing was sent.")
+        print(f"{quarter}: {len(jobs)} cases to review, {estimate(jobs, True)}")
         return 0
 
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
     with connect(data_dir) as con:
-        con.execute("insert into ops.audits by name select ? as run_id, ? as quarter, now() as started_at, 'running' as status, ? as model", [run_id, quarter, settings.MODEL])
+        con.execute("insert into ops.audits by name select ? as run_id, ? as quarter, now() as started_at, 'running' as status, ? as model", [run_id, quarter, f"{settings.FIRST.id}, {settings.SECOND.id}"])
     budget, left, broken = Budget(limit), [], []
 
     def done(job: Job, r: Result) -> None:

@@ -96,7 +96,7 @@ def model(monkeypatch):
         prompt = json.loads(request.content)["messages"][0]["content"]
         found = {"number": "n1", "other_drug": "", "explanation": f"Spending was {SECRET}", **Model.decide(prompt)}
         return httpx2.Response(200, json={
-            "id": "m", "type": "message", "role": "assistant", "model": settings.MODEL, "stop_reason": "tool_use", "stop_sequence": None,
+            "id": "m", "type": "message", "role": "assistant", "model": json.loads(request.content)["model"], "stop_reason": "tool_use", "stop_sequence": None,
             "content": [use("submit_findings", findings=[found])], "usage": {"input_tokens": 1000, "output_tokens": 100}})
 
     client = anthropic.Anthropic(api_key="test", max_retries=0, base_url="http://offline.test",
