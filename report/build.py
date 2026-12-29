@@ -12,7 +12,7 @@ import json
 import re
 import sys
 import webbrowser
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -45,6 +45,8 @@ NEXT_STEP = {
 CONFIRM = "The audit agent found a likely reason. Confirm it, or call it an error."
 DECIDE = "Look into it, then approve it or call it an error."
 UNREVIEWED = "Run the audit, so the agent can look into it."
+# Until then, price changes were measured against the average of two quarters, and explanations may quote them that way
+PLAIN_PRICES = datetime(2026, 12, 28, 20, tzinfo=timezone(timedelta(hours=-6)))
 
 
 def rows(con, sql: str, *given) -> list[dict]:
@@ -58,14 +60,23 @@ def plain(text: str | None) -> str | None:
     return text and re.sub(r"\s*\((?:in |see )?(?:T|S)\d+[^)]*\)", "", text)
 
 
+def name(quarter: str) -> str:
+    return f"{quarter[-2:]} {quarter[:4]}"
+
+
 def tidy(reason: str) -> str:
     """A check's message, with a single row in the singular."""
     return reason.replace("1 rows report ", "1 row reports ") if reason.startswith("1 rows") else re.sub(
         r"^1 large rows from last quarter are gone, worth \$(\d+) then", lambda m: f"1 large row from last quarter is gone, worth ${int(m[1]):,} then", reason)
 
 
-def checked(data, x: dict) -> tuple[list[dict], str | None]:
-    """The cited figures that still match the data, and the explanation unless it quotes one that doesn't."""
+def quotes(said: str, share) -> bool:
+    """Whether a text gives this change as a percentage, such as 17% or 17.4%."""
+    return share is not None and any(abs(float(n) - abs(100 * float(share))) <= (0.05 if "." in n else 0.5) for n in re.findall(r"(\d+(?:\.\d+)?) ?%", said))
+
+
+def checked(data, x: dict) -> dict:
+    """The cited figures that still match the data, how many don't, and the explanation unless it quotes one of those."""
     good, old = [], []
     for e in json.loads(x["evidence"] or "[]"):
         try:
@@ -78,14 +89,17 @@ def checked(data, x: dict) -> tuple[list[dict], str | None]:
         number = str(e["value"]).lstrip("+-$").rstrip("%")
         if said and (number in said or (re.fullmatch(r"[\d.]+", number) and f"{float(number):.0f}%" in said)):
             said = None
-    return [{"shows": e["shows"], "value": e["value"], "what": e["column"].replace("_", " "), "where": e["row"]} for e in good], said
+    if said and x["decided_at"] < PLAIN_PRICES and any(quotes(said, x.get(old_way)) and not quotes(said, x.get(plain_way))
+                                                       for old_way, plain_way in (("price_shift", "price_change_pct"), ("peer_price_shift", "peer_price_change_pct"))):
+        said = None
+    return {"evidence": [{"shows": e["shows"], "value": e["value"], "what": e["column"].replace("_", " "), "where": e["row"]} for e in good],
+            "outdated": len(old), "explanation": said, "explanation_outdated": bool(x["explanation"]) and said is None}
 
 
 def finding(data, x: dict, total: float) -> dict:
     is_error = x["held_because"] in ("data error", "next quarter shows it was wrong")
     # A check can put more in question than was ever spent, when the quarter before it was the wrong one
     asked = min(float(x["dollars"] or 0), max(float(x["spend"] or 0), float(x["spend_last_quarter"] or 0)))
-    evidence, explanation = checked(data, x)
     if x["held_because"] == "next quarter shows it was wrong":
         cause, step = "the quarter after it shows that it was wrong", NEXT_STEP["earlier_quarter_wrong"]
     elif is_error:
@@ -97,9 +111,9 @@ def finding(data, x: dict, total: float) -> dict:
     else:
         cause, step = ALL_CAUSES["no_explanation"], DECIDE
     return {
-        "drug": x["drug"], "quarter": x["quarter"], "is_error": is_error, "cause": cause, "next_step": step,
+        "drug": x["drug"], "quarter": x["quarter"], "is_error": is_error, "unreviewed": x["held_because"] == "not reviewed", "cause": cause, "next_step": step,
         "spend": x["spend"], "dollars": asked, "severity": "high" if asked >= HIGH * total else "medium" if asked >= MEDIUM * total else "low",
-        "flags": [tidy(f) for f in x["flags"] or []], "why_waiting": None if is_error else x["to_person"], "explanation": explanation, "evidence": evidence,
+        "flags": [tidy(f) for f in x["flags"] or []], "why_waiting": None if is_error else x["to_person"], **checked(data, x),
     }
 
 
@@ -109,7 +123,8 @@ def findings(con, data, quarter: str, total: float) -> list[dict]:
         with decided as (
             select * from ops.decisions where state = $1 and drug is not null
             qualify row_number() over (partition by drug, quarter, fingerprint order by decided_by = 'person' desc, decided_at desc) = 1)
-        select s.drug, s.quarter, s.held_because, s.cause, s.spend, m.spend_last_quarter, d.agent_verdict, d.agent_cause, d.to_person, d.explanation, d.evidence,
+        select s.drug, s.quarter, s.held_because, s.cause, s.spend, m.spend_last_quarter,
+            m.price_change_pct, m.price_shift, m.peer_price_change_pct, m.peer_price_shift, d.decided_at, d.agent_verdict, d.agent_cause, d.to_person, d.explanation, d.evidence,
             (select list(reason order by dollars_affected desc, check_name) from flags f where (f.state, f.drug, f.quarter) = (s.state, s.drug, s.quarter)) as flags,
             (select max(dollars_affected) from flags f where (f.state, f.drug, f.quarter) = (s.state, s.drug, s.quarter)) as dollars
         from number_status s join metrics_state_drug_quarter m using (state, drug, quarter) left join decided d using (drug, quarter, fingerprint)
@@ -118,19 +133,34 @@ def findings(con, data, quarter: str, total: float) -> list[dict]:
     return sorted((finding(data, x, total) for x in found), key=lambda f: (-f["dollars"], -float(f["spend"] or 0), f["drug"], f["quarter"]))
 
 
-def whole(con, quarter: str) -> list[dict]:
+def whole(con, data, quarter: str) -> list[dict]:
     """Later quarters in which the whole state looks wrong: one finding each, not one per drug."""
     out = []
     for q, x in whole_quarters(con, quarter).items():
-        said = rows(con, """select explanation, evidence, to_person from ops.decisions where state = ? and drug is null and quarter = ? and fingerprint = ?
+        said = rows(con, """select decided_at, explanation, evidence from ops.decisions where state = ? and drug is null and quarter = ? and fingerprint = ?
             order by decided_by = 'person' desc, decided_at desc limit 1""", FOCUS_STATE, q, x["fingerprint"])
         numbers, spend = con.execute("select count(*), sum(spend) from number_status where state = ? and quarter = ? and status = 'held'", [FOCUS_STATE, q]).fetchone()
         reason, = con.execute("select reason from flags where state = ? and quarter = ? and check_name = 'state_prescriptions' limit 1", [FOCUS_STATE, q]).fetchone()
         is_error = x["verdict"] == "data error"
         out.append({"quarter": q, "numbers": numbers, "spend": spend, "reason": reason, "is_error": is_error,
                     "cause": ALL_CAUSES[x["cause"]] if is_error else "it looks incomplete, and waits for a decision" if x["verdict"] else "it looks incomplete, and hasn't been reviewed",
-                    "next_step": NEXT_STEP["incomplete_state"], "explanation": plain(said[0]["explanation"]) if said else None})
+                    "next_step": NEXT_STEP["incomplete_state"], **(checked(data, said[0]) if said else {"evidence": [], "outdated": 0, "explanation": None, "explanation_outdated": False})})
     return out
+
+
+def plain_files(text: str) -> str:
+    """File names a reader knows: sdud_2026 is the 2026 spending file."""
+    return re.sub(r"\b(sdud|nadac)_(\d{4})\b", lambda m: f"the {m[2]} {'spending' if m[1] == 'sdud' else 'price'} file", text)
+
+
+def file_notes(con) -> list[dict]:
+    """What the file checks of the last run noted. Only those about this state or a whole file can touch its numbers;
+    the others can only move the typical state, a little."""
+    words = {"MCOU:": "Managed care:", "FFSU:": "Paid directly by the state:"}
+    return [{"about": x["state"] or plain_files(x["dataset"]).capitalize(), "quarter": x["quarter"], "ours": x["state"] in (FOCUS_STATE, "XX", None),
+             "detail": re.sub(r"^(MCOU|FFSU):", lambda m: words[m[0]], x["detail"])}
+            for x in rows(con, """select dataset, state, quarter, detail from ops.health_findings
+                where severity = 'finding' and run_id = (select run_id from ops.runs order by started_at desc limit 1) order by state = ? desc, state, quarter, detail""", FOCUS_STATE)]
 
 
 def released(con) -> list[dict]:
@@ -182,22 +212,29 @@ def dashboard(con, quarter: str) -> dict:
 
 def page_data(data_dir: Path) -> dict:
     with duckdb.connect(str(data_dir / "audit.duckdb"), read_only=True) as con:
-        last = rows(con, "select status, finished_at from ops.runs order by started_at desc limit 1")
-        if not last or last[0]["status"] != "complete":
-            raise RuntimeError("the last pipeline run didn't finish")
+        planted = bool(con.execute("select count(*) from duckdb_tables() where schema_name = 'ops' and table_name = 'planted'").fetchone()[0])
+        made = datetime.now().astimezone()
+        last = rows(con, "select status, detail, finished_at from ops.runs order by started_at desc limit 1")
+        if not last or last[0]["status"] == "running":
+            raise RuntimeError("the pipeline is still running, or was cut off. Run it again")
+        if last[0]["status"] != "complete":  # nothing in the database can be trusted to be this run's
+            return {"state": STATE_NAME, "made": made, "planted": planted, "failed": plain_files(last[0]["detail"] or "no reason was recorded")}
         audited = newest_quarter(con)
         shares = {q: float(s or 0) for q, s in con.execute("select quarter, approved_share from dashboard_summary where level = 'state' and quarter <= ? order by 1", [audited]).fetchall()}
         enough = [q for q, s in shares.items() if s >= settings.MIN_APPROVED]
         shown = max(enough, default=audited)
         spend, = con.execute("select spend::double from dashboard_summary where level = 'state' and quarter = ?", [audited]).fetchone()
-        held = findings(con, open_data(data_dir / "audit.duckdb"), audited, spend)
+        data = open_data(data_dir / "audit.duckdb")
+        held = findings(con, data, audited, spend)
+        audit = rows(con, "select status, detail from ops.audits order by started_at desc limit 1")
+        no_charts = f"the last audit didn't finish ({audit[0]['detail'] or 'it was cut off'})" if audit and audit[0]["status"] != "complete" else \
+            None if enough else f"no quarter has {settings.MIN_APPROVED:.0%} of its spending approved. {name(audited)} has {shares[audited]:.1%}"
         older, = con.execute("select count(*) from number_status where state = ? and quarter < ? and held_because = 'not reviewed'", [FOCUS_STATE, audited]).fetchone()
         return {
             "state": STATE_NAME, "quarter": shown, "audited": audited, "audited_share": shares[audited], "min_approved": settings.MIN_APPROVED,
-            "made": datetime.now().astimezone(), "data_from": last[0]["finished_at"],
-            "planted": bool(con.execute("select count(*) from duckdb_tables() where schema_name = 'ops' and table_name = 'planted'").fetchone()[0]),
-            "whole": whole(con, audited), "errors": [x for x in held if x["is_error"]], "waiting": [x for x in held if not x["is_error"]],
-            "older_unreviewed": older, "released": released(con), "dashboard": dashboard(con, shown),
+            "made": made, "data_from": last[0]["finished_at"], "planted": planted, "failed": None, "no_charts": no_charts, "file_notes": file_notes(con),
+            "whole": whole(con, data, audited), "errors": [x for x in held if x["is_error"]], "waiting": [x for x in held if not x["is_error"]],
+            "older_unreviewed": older, "released": released(con), "dashboard": None if no_charts else dashboard(con, shown),
             "stories": [],  # the insight agent fills this in
         }
 
@@ -227,10 +264,12 @@ def folder(data_dir: Path) -> Path:
 
 
 def build(data_dir: Path) -> Path:
-    data = page_data(data_dir)
-    html, out = page(data), folder(data_dir)
+    data, out = page_data(data_dir), folder(data_dir)
+    if data["failed"]:  # point to the last page that has numbers
+        data["last_good"] = max((p.name for p in out.glob("20*.html") if not p.stem.endswith("stopped")), default=None)
+    html = page(data)
     out.mkdir(parents=True, exist_ok=True)
-    path = out / f"{data['made']:%Y-%m-%d_%H%M%S}_{data['quarter']}.html"
+    path = out / f"{data['made']:%Y-%m-%d_%H%M%S}_{'stopped' if data['failed'] else data['quarter']}.html"
     path.write_text(html)
     (out / "latest.html").write_text(html)
     return path

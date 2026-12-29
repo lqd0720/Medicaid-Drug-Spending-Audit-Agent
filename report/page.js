@@ -15,7 +15,7 @@ function money(v, signed) {
 const percent = (v, signed = true, digits = 0) => (v === null || v === undefined ? "unknown" : minus(sign(v, signed) + (100 * v).toFixed(digits) + "%").replace(/^\u2212(0(\.0+)?%)$/, "$1"));
 const name = (quarter) => "Q" + quarter.slice(-1) + " " + quarter.slice(0, 4);
 const count = (n, one, many) => n.toLocaleString("en-US") + " " + (n === 1 ? one : many);
-const flagged = (text) => text.replace(/(^|\s)-(?=[\d.])/g, "$1\u2212");  // a check's message, with a real minus
+const flagged = (text) => text.replace(/(^|\s)-(?=[\d.])/g, "$1\u2212").replace(/[+\u2212]0%/g, "0%");  // a check's message, with a real minus
 const upper = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 const day = (iso) => new Date(iso).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
 
@@ -273,10 +273,13 @@ function level(of) {
   const icon = { high: ["critical", "M6 0a6 6 0 100 12A6 6 0 006 0z"], medium: ["warning", "M6 0.5L12 11.5H0z"], low: ["gray", "M6 3a3 3 0 100 6 3 3 0 000-6z"] }[of];
   return el("span", { class: "level" }, svg("svg", { width: 12, height: 12, "aria-hidden": "true" }, svg("path", { d: icon[1], fill: color(icon[0]) })), upper(of));
 }
+const said = (f) => [f.explanation && el("p", {}, "What it concluded: " + f.explanation),
+  (f.outdated > 0 || f.explanation_outdated) && el("p", { class: "quiet" }, `Left out because the data or a calculation has changed since: ${[f.outdated > 0 && count(f.outdated, "figure", "figures"), f.explanation_outdated && "the agent's explanation"].filter(Boolean).join(" and ")}.`)];
+const proof = (f) => f.evidence.length > 0 && [el("p", {}, "Figures the audit agent used:"), el("ul", {}, f.evidence.map((e) => el("li", {}, `${upper(e.shows)} (${e.what}: ${e.value === "" || e.value === null ? "blank" : e.value})`)))];
 function finding(f) {
   const inside = [el("ul", {}, f.flags.map((t) => el("li", {}, flagged(t))))];
-  if (f.evidence.length) inside.push(el("p", {}, "Figures the audit agent used:"), el("ul", {}, f.evidence.map((e) => el("li", {}, `${upper(e.shows)} (${e.what}: ${e.value === "" || e.value === null ? "blank" : e.value})`))));
-  if (f.explanation) inside.push(el("p", {}, "What it concluded: " + f.explanation));
+  inside.push(proof(f));
+  inside.push(...said(f));
   if (f.why_waiting) inside.push(el("p", {}, "Why it waits: " + f.why_waiting + "."));
   return el("article", { class: "finding" }, el("header", {}, el("b", {}, `${f.drug}, ${name(f.quarter)}`), level(f.severity), el("span", { class: "amount" }, money(f.dollars))),
     el("p", {}, upper(f.cause) + "."), el("p", { class: "quiet" }, "Next: " + f.next_step), more("Why it was flagged, and the evidence", ...inside));
@@ -285,32 +288,52 @@ function attention() {
   const { errors, waiting, whole } = data, first = 3;
   const column = (title, note, list) => el("section", { class: "card column" }, el("h3", {}, title), el("p", { class: "quiet" }, note), list.slice(0, first).map(finding),
     list.length > first && more(`Show ${list.length - first} more`, ...list.slice(first).map(finding)));
-  const held = [...errors, ...waiting].filter((f) => f.quarter === data.audited).reduce((a, f) => a + (f.spend || 0), 0);
+  const all = [...errors, ...waiting], now = all.filter((f) => f.quarter === data.audited), older = all.length - now.length;
+  const unread = waiting.filter((f) => f.unreviewed).length;
+  const files = data.file_notes.filter((n) => n.ours), elsewhere = data.file_notes.filter((n) => !n.ours);
+  const note = (n) => `${n.about}${n.quarter ? ", " + name(n.quarter) : ""}: ${n.detail}`;
   return [el("h2", {}, "What needs attention"),
-    el("p", { class: "lead" }, `The checks and the audit agent hold back ${count(errors.length + waiting.length, "number", "numbers")} that may be wrong, worth ${money(held)} of ${name(data.audited)} spending. `
+    el("p", { class: "lead" }, `The checks and the audit agent hold back ${count(now.length, "number", "numbers")} that may be wrong, worth ${money(now.reduce((a, f) => a + (f.spend || 0), 0))} of ${name(data.audited)} spending`
+      + (older ? `, and ${count(older, "older one", "older ones")} the agent looked into. ` : ". ")
       + "Amounts show the dollars in question, largest first." + (data.older_unreviewed ? ` ${count(data.older_unreviewed, "older flagged number has", "older flagged numbers have")} not been reviewed.` : "")),
-    whole.map((w) => el("section", { class: "card whole" }, el("h3", {}, `All of ${name(w.quarter)} is held back: ${money(w.spend)}`), el("p", {}, `${flagged(w.reason)}. ${w.is_error ? "Likely cause: " : "So "}${w.cause}.`),
-      el("p", { class: "quiet" }, "Next: " + w.next_step), w.explanation && more("What the audit agent found", el("p", {}, w.explanation)))),
-    el("div", { class: "grid" }, column(`Likely errors (${errors.length})`, "The audit agent found what's wrong. They stay out of the charts until the file is corrected.", errors),
-      column(`Waiting for a decision (${waiting.length})`, "The evidence isn't clear enough, or a person has to confirm it.", waiting)),
+    whole.map((w) => el("section", { class: "card whole" }, el("h3", {}, `All of ${name(w.quarter)} is held back: ${money(w.spend)}`), el("p", {}, `${flagged(w.reason)}. ${w.is_error ? "Likely cause: " + w.cause : upper(w.cause)}.`),
+      el("p", { class: "quiet" }, "Next: " + w.next_step), (w.explanation || w.explanation_outdated || w.evidence.length > 0) && more("What the audit agent found", proof(w), ...said(w)))),
+    files.length > 0 && el("section", { class: "card whole" }, el("h3", {}, "The file checks noted something about this data"), el("ul", {}, files.map((n) => el("li", {}, note(n)))),
+      el("p", { class: "quiet" }, "Next: Compare the file with the one CMS publishes, then ask the state about it.")),
+    el("div", { class: "grid" }, column(`Likely errors (${errors.length})`, !errors.length ? "None found so far." : "The audit agent found what's wrong. The charts keep them apart from approved numbers until the file is corrected.", errors),
+      column(`Waiting for a decision (${waiting.length})`, "The evidence isn't clear enough, or a person has to confirm it." + (unread ? ` The audit agent hasn't looked at ${unread === waiting.length ? "these" : unread + " of these"} yet.` : ""), waiting)),
     data.released.length > 0 && more(`Show ${count(data.released.length, "flagged number", "flagged numbers")} approved after a review`,
-      table(["Drug", "Quarter", "Spending", "Reason", "Approved by"], data.released.map((r) => [r.drug, name(r.quarter), money(r.spend), upper(r.cause), upper(r.by)])))];
+      table(["Drug", "Quarter", "Spending", "Reason", "Approved by"], data.released.map((r) => [r.drug, name(r.quarter), money(r.spend), upper(r.cause), upper(r.by)]))),
+    elsewhere.length > 0 && more(`Show ${count(elsewhere.length, "note", "notes")} from the file checks about other states, none about ${data.state}`,
+      el("p", {}, "These can only move the typical state, and not by much."), el("ul", {}, elsewhere.map((n) => el("li", {}, note(n))))),
+    data.file_notes.length === 0 && el("p", { class: "quiet after" }, "The file checks found nothing to report.")];
 }
 
 // ---------- The page ----------
-const enough = data.audited_share >= data.min_approved;
-document.title = `${data.state} Medicaid drug spending, ${name(data.quarter)}`;
-document.getElementById("page").replaceChildren(...[
-  data.planted && el("p", { class: "banner" }, "Demo: this data contains planted errors. Don't use these numbers."),
-  el("h1", {}, document.title), el("p", { class: "quiet" }, `Made ${day(data.made)} from CMS data checked ${day(data.data_from)}`),
-  attention(),
-  el("h2", {}, "Dashboard"),
-  el("p", { class: "lead" }, (data.quarter === data.audited ? "" : `${name(data.audited)} is only ${percent(data.audited_share, false, 1)} approved, and it takes ${percent(data.min_approved, false)}. `)
-    + `The charts show ${name(data.quarter)}, ${data.quarter === data.audited && !enough ? `although only ${percent(data.audited_share, false, 1)} of its spending is approved.` : `the newest quarter with at least ${percent(data.min_approved, false)} of spending approved.`}`),
-  tiles(), el("div", { class: "grid" }, trend(), movers(), el("div", { class: "stack" }, types(), trust()), el("div", { class: "stack" }, bridge(), compared())),
-  el("h2", {}, "What it means"),
-  el("p", { class: "lead" }, "The insight agent hasn't written this part yet. It will use approved numbers only."),
-  el("footer", {}, el("p", {}, "Spending is what Medicaid paid for drugs before makers' rebates, so the final cost is lower. CMS hides counts under 11, so small drugs can be missing."),
-    el("p", {}, "Other states' numbers haven't been reviewed. The typical state is the middle one, so a few wrong numbers can't move it much."),
-    el("p", {}, "Source: Centers for Medicare & Medicaid Services, State Drug Utilization Data and National Average Drug Acquisition Cost.")),
-].flat(3).filter(Boolean));
+const banner = () => data.planted && el("p", { class: "banner" }, "Demo: this data contains planted errors. Don't use these numbers.");
+const show = (...parts) => document.getElementById("page").replaceChildren(...parts.flat(Infinity).filter(Boolean));
+
+// The pipeline stopped: say why, and show no numbers
+function stopped() {
+  document.title = `${data.state} Medicaid drug spending: the run stopped`;
+  show(banner(), el("h1", {}, document.title), el("p", { class: "quiet" }, `Tried ${day(data.made)}`),
+    el("section", { class: "card whole after" }, el("h3", {}, "There are no new numbers"), el("p", {}, `Why: ${data.failed}`),
+      el("p", { class: "quiet" }, "Next: Fix the problem or wait for a corrected file, then run the pipeline again.")),
+    data.last_good && el("p", { class: "after" }, el("a", { href: data.last_good }, "Open the last report that has numbers")));
+}
+function report() {
+  document.title = `${data.state} Medicaid drug spending, ${name(data.quarter)}`;
+  show(banner(), el("h1", {}, document.title), el("p", { class: "quiet" }, `Made ${day(data.made)} from CMS data checked ${day(data.data_from)}`),
+    attention(),
+    el("h2", {}, "Dashboard"),
+    data.no_charts ? el("p", { class: "lead" }, `No charts or story this time: ${data.no_charts}.`) : [
+      el("p", { class: "lead" }, (data.quarter === data.audited ? "" : `${name(data.audited)} is only ${percent(data.audited_share, false, 1)} approved, and it takes ${percent(data.min_approved, false)}. `)
+        + `The charts show ${name(data.quarter)}, the newest quarter with at least ${percent(data.min_approved, false)} of spending approved.`),
+      tiles(), el("div", { class: "grid" }, trend(), movers(), el("div", { class: "stack" }, types(), trust()), el("div", { class: "stack" }, bridge(), compared())),
+      el("h2", {}, "What it means"),
+      el("p", { class: "lead" }, "The insight agent hasn't written this part yet. It will use approved numbers only.")],
+    el("footer", {}, el("p", {}, "Spending is what Medicaid paid for drugs before makers' rebates, so the final cost is lower. CMS hides counts under 11, so small drugs can be missing."),
+      el("p", {}, "Other states' numbers haven't been reviewed. The typical state is the middle one, so a few wrong numbers can't move it much."),
+      el("p", {}, "Source: Centers for Medicare & Medicaid Services, State Drug Utilization Data and National Average Drug Acquisition Cost.")));
+}
+if (data.failed) stopped(); else report();

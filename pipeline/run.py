@@ -104,18 +104,19 @@ def main() -> int:
     p.add_argument("--skip-dbt", action="store_true", help="stop after the health check")
     p.add_argument("--skip-documents", action="store_true", help="don't look for new notices")
     a = p.parse_args()
+    code = 0
     try:
         run(a.data_dir, download=not a.skip_download, dbt=not a.skip_dbt, docs=not a.skip_documents)
     except HealthStop as e:
         print(f"STOPPED: {e}", file=sys.stderr)
-        return 2
+        code = 2
     except Exception as e:
         print(f"FAILED: {e}", file=sys.stderr)
-        return 1
-    if not a.skip_dbt:
+        code = 1
+    if code or not a.skip_dbt:  # a run that stopped gets a page too, which says why
         from report.build import refresh  # here, because the report reads results through this module
         refresh(a.data_dir)
-    return 0
+    return code
 
 
 if __name__ == "__main__":

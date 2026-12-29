@@ -73,21 +73,52 @@ def test_a_planted_copy_says_so_and_stays_apart(cms):  # noqa: F811
     assert report.folder(ROOT / "data") == ROOT / "reports" and report.folder(ROOT / "data" / "demo" / "a") == ROOT / "data" / "demo" / "a" / "reports"
 
 
-def test_too_little_approved_falls_back_to_an_earlier_quarter(made, monkeypatch):  # noqa: F811
+def test_too_little_approved_means_an_earlier_quarter_or_no_charts(made, monkeypatch):  # noqa: F811
     shares = dict(ask(made, "select quarter, approved_share::double from dashboard_summary where level = 'state' and quarter <= ?", LAST))
     assert shares[LAST] < max(shares.values())
     monkeypatch.setattr(settings, "MIN_APPROVED", max(shares.values()))
     page = report.page_data(made.dir)
     assert page["audited"] == LAST and page["quarter"] == max(q for q, s in shares.items() if s == max(shares.values())) < LAST
-    monkeypatch.setattr(settings, "MIN_APPROVED", 1.01)  # no quarter passes: the newest one, and the page says how little is approved
-    assert report.page_data(made.dir)["quarter"] == LAST
+    assert page["no_charts"] is None and page["dashboard"]
+    monkeypatch.setattr(settings, "MIN_APPROVED", 1.01)  # no quarter passes: only the error report
+    page = report.page_data(made.dir)
+    assert page["quarter"] == LAST and page["dashboard"] is None and "no quarter has" in page["no_charts"] and page["waiting"]
 
 
-def test_an_unfinished_pipeline_makes_no_page_and_breaks_nothing(cms, capsys):  # noqa: F811
+def test_an_unfinished_audit_leaves_only_the_error_report(cms, model):  # noqa: F811
+    model.status = 500
+    assert audit.run(cms.dir, 1.0) == 1
+    page = report.page_data(cms.dir)
+    assert page["dashboard"] is None and "didn't finish" in page["no_charts"] and page["waiting"]
+    model.status = 200
+    assert audit.run(cms.dir, 1.0) == 0
+    assert report.page_data(cms.dir)["dashboard"]
+
+
+def test_a_stopped_run_gets_a_page_that_says_why(cms, capsys):  # noqa: F811
+    good = report.build(cms.dir)
     with connect(cms.dir) as con:
-        con.execute("update ops.runs set status = 'failed'")
-    report.refresh(cms.dir)
-    assert "didn't finish" in capsys.readouterr().err and not (cms.dir / "reports").exists()
+        con.execute("update ops.runs set status = 'stopped', detail = 'sdud_2026: 5 rows, down from 900 in the previous version'")
+    path = report.build(cms.dir)
+    page = read(path)
+    assert path.stem.endswith("stopped") and (path.parent / "latest.html").read_text() == path.read_text()
+    assert page["failed"].startswith("the 2026 spending file: 5 rows") and page["last_good"] == good.name and "dashboard" not in page
+    assert read(report.build(cms.dir))["last_good"] == good.name  # never another stopped page
+    with connect(cms.dir) as con:
+        con.execute("update ops.runs set status = 'running'")
+    before = sorted(path.parent.glob("*"))
+    report.refresh(cms.dir)  # nothing to say yet, and the other command must not fail
+    assert "still running" in capsys.readouterr().err and sorted(path.parent.glob("*")) == before
+
+
+def test_what_the_file_checks_noted_is_shown(cms):  # noqa: F811
+    with connect(cms.dir) as con:
+        last, = con.execute("select run_id from ops.runs order by started_at desc limit 1").fetchone()
+        con.execute("delete from ops.health_findings")
+        for run_id, dataset, state, detail in ((last, "sdud_2026", None, "5 rows with x"), (last, "sdud_2025", "IL", "MCOU: 9 rows"), (last, "sdud_2025", "AK", "FFSU: 3 rows"), ("old", "sdud_2025", "IL", "gone")):
+            con.execute("insert into ops.health_findings values (?, 'finding', 'x', ?, ?, '2025-Q1', ?)", [run_id, dataset, state, detail])
+    assert [(n["about"], n["ours"], n["detail"]) for n in report.page_data(cms.dir)["file_notes"]] == [
+        ("IL", True, "Managed care: 9 rows"), ("AK", False, "Paid directly by the state: 3 rows"), ("The 2026 spending file", True, "5 rows with x")]
 
 
 def test_the_error_report_follows_the_audit(cms, model):  # noqa: F811
@@ -104,7 +135,26 @@ def test_the_error_report_follows_the_audit(cms, model):  # noqa: F811
     with connect(cms.dir) as con:
         con.execute("update ops.decisions set evidence = replace(evidence, '7.654', '9.999'), explanation = 'Spending was 9.999 million (T1, row r1).' where drug = 'Ozempic'")
     stale = next(f for f in report.page_data(cms.dir)["errors"] if (f["drug"], f["quarter"]) == ("Ozempic", LAST))
-    assert len(stale["evidence"]) == 1 and stale["explanation"] is None
+    assert (len(stale["evidence"]), stale["outdated"], stale["explanation"], stale["explanation_outdated"]) == (1, 1, None, True)
+
+
+def test_a_quarter_held_as_a_whole_is_checked_like_the_rest(cms):  # noqa: F811
+    """Its explanation is the first thing on the page, so an outdated figure must not survive there either."""
+    data = report.open_data(cms.dir / "audit.duckdb")
+    said = {"explanation": "Prescriptions fell 29%.", "decided_at": report.PLAIN_PRICES,
+            "evidence": json.dumps([{"sql": "select 31", "value": "31", "shows": "a", "column": "b", "row": "c"}, {"sql": "select 12", "value": "29", "shows": "a", "column": "b", "row": "c"}])}
+    x = report.checked(data, said)
+    assert (len(x["evidence"]), x["outdated"], x["explanation"], x["explanation_outdated"]) == (1, 1, None, True)
+    assert report.checked(data, said | {"explanation": "Prescriptions fell a lot (T4, row r1)."})["explanation"] == "Prescriptions fell a lot."
+
+
+def test_an_explanation_with_an_old_price_percentage_is_left_out(made):  # noqa: F811
+    """Price changes used to be measured another way. An explanation from then may quote them without citing them."""
+    data = report.open_data(made.dir / "audit.duckdb")
+    x = {"evidence": "[]", "explanation": "The price per unit fell 57%.", "decided_at": report.PLAIN_PRICES - report.timedelta(hours=1), "price_change_pct": -0.446, "price_shift": -0.574}
+    assert report.checked(data, x)["explanation"] is None
+    assert report.checked(data, x | {"explanation": "The price per unit fell 45%, and use 12.5%."})["explanation"]
+    assert report.checked(data, x | {"decided_at": report.PLAIN_PRICES})["explanation"]  # written since: 57% is something else
 
 
 def test_the_page_names_who_approved_a_number(cms):  # noqa: F811

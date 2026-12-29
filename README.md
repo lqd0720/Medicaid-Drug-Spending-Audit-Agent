@@ -46,10 +46,10 @@ flowchart TD
 
 **The gate:** approval is per number, so one bad state doesn't block the rest. Numbers with no flags are approved automatically. The insight agent sees a copy of the data in which Illinois's held numbers are blank. If the pipeline fails, neither agent starts.
 
-**When the insight agent runs:** it starts once the audit agent has finished, even if some numbers are held. It covers the latest quarter that has been audited since the data last changed and in which at least 90% of Illinois's spend is approved. Other states don't count toward the 90%, because their held numbers are never reviewed. The whole run stops, and only the error report is produced, when:
-- the pipeline or the audit agent didn't finish
-- a main file is missing or has the wrong columns
-- less than 90% of Illinois's spend is approved after the audit, in every quarter (a starting guess)
+**When the insight agent runs:** it starts once the audit agent has finished, even if some numbers are held. It covers the latest quarter that has been audited since the data last changed and in which at least 90% of Illinois's spend is approved. Other states don't count toward the 90%, because their held numbers are never reviewed. It doesn't run, and the page shows less, when:
+- the pipeline didn't finish, for example because a main file is missing or has the wrong columns. The page then only says why and links to the last report that has numbers
+- the audit agent didn't finish. The page then has only the error report, with no charts or story
+- less than 90% of Illinois's spend is approved after the audit, in every quarter (a starting guess). Again, only the error report
 
 **Held numbers must not distort approved ones:**
 - A total is approved only if enough of the spend behind it is approved.
@@ -312,7 +312,7 @@ Amounts under $250,000 are skipped, except by `invalid_values`, `zero_spend` and
 The intended reader is a state Medicaid pharmacy analyst. Each run produces one HTML page with three parts. The first two are built; the third waits for the insight agent.
 
 ```bash
-.venv/bin/python -m report.build --open   # make a page now and open it. Free, about 2 seconds
+.venv/bin/python -m report.build --open   # make a page now and open it. Free, about 5 seconds
 ```
 
 - **It is automatic.** The pipeline, the audit and the review command each make a new page when they finish, so the command above is only needed for an extra one.
@@ -326,7 +326,8 @@ The intended reader is a state Medicaid pharmacy analyst. Each run produces one 
 What needs fixing or attention, sorted by the dollars in question. Each finding has a cause, evidence, severity and next step. Data errors are listed separately from cases that need human review, and a quarter held as a whole is one finding at the top. The three largest of each kind are shown; the rest open with a click.
 
 - **Severity** is the dollars in question as a share of the quarter's spending: high from 0.5%, medium from 0.1% (starting guesses).
-- **Every figure the agent cited is looked up again** when the page is made. One that no longer matches is left out, together with an explanation that quotes it.
+- **Every figure the agent cited is looked up again** when the page is made. One that no longer matches is left out, together with an explanation that quotes it, and the page says so.
+- **What the file checks noted** is at the top if it is about Illinois or a whole file. Notes about other states are a list you can open, because they can only move the typical state.
 - **Approved after a review** is a list of its own, with the reason and who decided.
 
 ### 2. Dashboard
