@@ -396,7 +396,7 @@ Bad approvals matter most, because an approved error ends up in the insights. Se
 
 **Insight checks:** every figure is correct, the cited source supports the claim, the story adds something the charts don't show, and the recommendation follows from the evidence.
 
-**Practice result:** on the 14 practice cases, one full run gave no bad approvals and no false alarms, and all 99 cited figures matched. The final answers were right on 10 of 14, and the agent's own answers on 11 of 14, before code sent an approval over $5 million to a person. These cases were used to improve the agent, so this is not its score. One of the misses varies between runs: Avastin was called a data error once and unclear in 11 other tries. In the 3 cases Sonnet looked at, it agreed with Haiku every time.
+**Practice result:** on the 14 practice cases, one full run gave no bad approvals and no false alarms, and all 99 cited figures matched. The final answers were right on 10 of 14, and the agent's own answers on 11 of 14, before code sent an approval over $5 million to a person. These cases were used to improve the agent, so this is not its score. One of the misses varies between runs: Avastin was called a data error once and unclear in 11 other tries. Sonnet looked at 3 of the cases, in two runs. It agreed with Haiku on every verdict, and corrected one cause: a drug whose sales were filed under another drug.
 
 **Known gap in the checks:** they can miss part of one drug's data going missing. Simulated on 1,484 unflagged Illinois numbers with at least $600,000 the quarter before, a 40% loss is caught 81% of the time and a 30% loss 28%. Losses under $250,000 are never caught. A loss also passes if every row is still there and other states really fell that quarter.
 
