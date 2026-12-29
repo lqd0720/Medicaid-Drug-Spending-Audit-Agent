@@ -68,8 +68,8 @@ def ready(con) -> str:
 
 def reason(con, masked, d: dict) -> dict:
     """One released number: its cause, and the figures that still match when held numbers are blank."""
-    figures = []
-    for e in json.loads(d["evidence"]):
+    figures, cited = [], json.loads(d["evidence"])
+    for e in cited:
         try:
             if any(same(r[0], e["value"]) for r in query(masked, e["sql"])[1]):
                 figures.append({k: e[k] for k in ("table", "row", "column", "value")})
@@ -86,7 +86,7 @@ def reason(con, masked, d: dict) -> dict:
     return {"drug": d["drug"], "quarter": d["quarter"], "checks": d["checks"], "explains_spending": bool(SPENDING & set(d["checks"])),
             "cause": d["cause"], "meaning": ALL_CAUSES[d["cause"]], "other_drug": d["other_drug"] if d["cause"] == "switched_drug" else None,
             "certainty": "a person approved it" if d["decided_by"] == "person" else "backed by an official source" if d["official"] else "likely",
-            "figures": figures, "notices": notices, "drug_list": listed}
+            "figures": figures, "figures_left_out": len(cited) - len(figures), "notices": notices, "drug_list": listed}
 
 
 def accounted_for(con, moved: list[dict], reasons: list[dict], first: str) -> set[str]:
@@ -150,7 +150,7 @@ def text(h: dict) -> str:
     for r in h["reasons"]:
         out += [f"- {r['drug']}, {r['quarter']} (flagged by {', '.join(r['checks'])}): {r['meaning']}" + (f"; other drug: {r['other_drug']}" if r["other_drug"] else "") + f". Certainty: {r['certainty']}",
                 *(f"  - {f['column']} = {f['value'] or 'blank'} for {f['row']} ({f['table'].split('. ')[0]})" for f in r["figures"]),
-                *([] if r["figures"] else ["  - Its figures rest on numbers that are held, so they aren't shown"]),
+                *([] if r["figures"] else ["  - Its figures rest on numbers that are held, so they aren't shown" if r["figures_left_out"] else "  - No figures were recorded with it"]),
                 *(f"  - Drug list: {x['form']} {x['status']} since {x['since']}" + (f" ({x['note']})" if x["note"] else "") + f" {x['url']}" for x in r["drug_list"]),
                 *(f"  - Notice {n['doc_id']}, {n['published']}, {n['title']}: \"{n['quote']}\" {n['url']}" for n in r["notices"])]
     out += ["", "# Held back", "Don't guess their values or build a story on them. You may say that they are under review.",

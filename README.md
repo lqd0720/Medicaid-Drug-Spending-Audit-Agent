@@ -145,10 +145,19 @@ Decisions are saved in `ops.decisions`, outside dbt, so a pipeline run never los
 ```bash
 .venv/bin/python -m agent.run --dry-run   # how many cases, and a rough cost. Free
 .venv/bin/python -m agent.run             # review the held numbers. This is a paid service
+.venv/bin/python -m agent.human --list    # what waits for a person. Free
+.venv/bin/python -m agent.human           # settle those numbers, one at a time. Free
 .venv/bin/python -m agent.handoff         # show what the insight agent would get. Free
 ```
 
 The audit takes the newest quarter that isn't held as a whole, any later quarter that is (as one case), and held numbers from the year before that belong to the drugs that moved most. Today that is 92 cases.
+
+**Human review:** `agent.human` shows one number at a time, the newest quarter first and the largest amounts first. Each comes with why it was flagged, what the simple rules say, and the agent's answer with its figures. You approve it, call it an error or skip it, and you can open the full evidence tables.
+- It says when 90% is approved. You can stop there: what you skip stays held and out of the insights.
+- Each decision is saved at once and beats the agent's. It expires if CMS changes the number.
+- If you agree with the agent, its evidence is passed on. If you choose another cause, it isn't, because those figures supported a different answer.
+- `--drug Humira` opens every flagged number of one drug, also to overrule the agent or change your mind.
+- A whole quarter can be called an error, but not approved.
 
 ### Models
 
@@ -427,7 +436,8 @@ The whole system (Haiku with documents, plus the thin Sonnet layer) against the 
   - [x] The thin Sonnet layer
   - [x] Improve the instructions on the practice half of the cases
   - [x] Score the whole system on the final half
-  - [ ] The human review command
+  - [x] The human review command
+  - [ ] The first audit of the real held numbers
   - [ ] Limited online search
 - [ ] **5. Insight agent and HTML page:** error report, dashboard, story and recommendations
 - [ ] **6. Demo:** plant errors, run everything on the latest quarter and reveal the answer key

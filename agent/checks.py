@@ -107,7 +107,7 @@ def official(con, number: Number, finding: dict) -> bool:
 def approval_problem(con, number: Number, finding: dict) -> str | None:
     """Why this approval can't stand, or None. Each rule follows from what the cause means."""
     if number.drug is None:
-        return "a whole quarter is only released by a person"
+        return "the agent can't release a whole quarter"
     drug, q, cause = number.drug, number.quarter, finding["cause"]
     now, before = facts(con, drug, q), facts(con, drug, shift(q, -1))
     one = lambda sql, given: con.cursor().execute(sql, given).fetchone()

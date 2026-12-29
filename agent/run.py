@@ -119,7 +119,10 @@ def run(data_dir: Path, limit: float, dry_run: bool = False, quarter: str | None
                     [status, error or (f"{len(left)} cases left for the next run" if left else None), len(jobs), budget.spent, run_id])
         counts = con.execute("select coalesce(held_because, status), count(*) from number_status where state = ? and quarter = ? group by 1 order by 2 desc",
                              [FOCUS_STATE, quarter]).fetchall()
+        waiting, = con.execute("select count(*) from number_status where state = ? and held_because = 'needs a person'", [FOCUS_STATE]).fetchone()
     print(f"{quarter}: " + ", ".join(f"{n} {name}" for name, n in counts) + f". Spent ${budget.spent:.4f}; {len(left)} cases left for the next run")
+    if waiting:
+        print(f"{waiting} numbers wait for you: python -m agent.human")
     if error:
         print(f"STOPPED: {error}", file=sys.stderr)
     return 1 if status == "failed" else 0
