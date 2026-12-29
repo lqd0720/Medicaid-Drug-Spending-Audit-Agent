@@ -548,7 +548,7 @@ The agent then reviewed the 18 affected cases again, for $0.05:
 | **Haiku with web search** | First, Haiku searches the open web for each of the 10 biggest changes: at most 2 searches and 2 facts per drug. A fact counts only if code finds its quote word for word on a page it read, the page names the drug, and the date fits |
 | **Sonnet** | A stronger model writes the stories. No web search |
 
-All three get the same tables, instructions, checks and one correction, and each runs once. A web page never makes a cause surer: the labels work as before. Pages are read by this project's own code, which follows each site's rules for scripts, and every page is saved.
+All three get the same tables, instructions, checks and one correction, and each runs once. A web page never makes a cause surer: the labels work as before. Pages are read by this project's own code, which follows each site's rules for scripts, and every page is saved. The reading page also shows stories that code refused, marked as refused, because they still show what a version found. That was added after the first comparison, for every version alike.
 
 ```bash
 .venv/bin/python -m evaluation.compare --limit 1.00   # paid. Writes a page with versions A, B and C to data/comparison/

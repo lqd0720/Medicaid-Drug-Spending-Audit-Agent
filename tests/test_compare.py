@@ -70,7 +70,7 @@ def h(cms, paid):  # noqa: F811
     return handoff.build(cms.dir / "audit.duckdb")
 
 
-def test_the_page_never_says_which_version_is_which(h, cms, paid, tmp_path, capsys):  # noqa: F811
+def test_the_page_never_says_which_version_is_which(h, cms, paid, tmp_path, capsys, monkeypatch):  # noqa: F811
     assert compare.run(cms.dir, 5.0, tmp_path / "c") == 0
     said, shown = capsys.readouterr().out, (tmp_path / "c" / "read.html").read_text()
     assert not re.search(r"haiku|sonnet|claude", said + shown + "".join((tmp_path / "c" / f"{x}.json").read_text() for x in "ABC"), re.I)
@@ -89,6 +89,12 @@ def test_the_page_never_says_which_version_is_which(h, cms, paid, tmp_path, caps
     assert len(plain) == 2 and len(more) == 1 and plain[0]["messages"] == plain[1]["messages"] and plain[0]["system"] == plain[1]["system"]
     assert {b["model"] for b in plain} == {settings.WRITER.id, settings.OTHER_WRITER.id} and more[0]["model"] == settings.WRITER.id
     assert more[0]["messages"][0]["content"].startswith(plain[0]["messages"][0]["content"]) and more[0]["system"].startswith(plain[0]["system"])
+    # Only --reveal says which is which
+    monkeypatch.setattr(compare, "FOLDER", tmp_path)
+    monkeypatch.setattr("sys.argv", ["compare", "--reveal"])
+    assert compare.main() == 0
+    told = capsys.readouterr().out
+    assert all(f"Version {x}: {k}, $" in told for x, k in key.items())
     # Nothing was saved for the report page
     assert insight.for_page(cms.dir / "audit.duckdb", h["quarter"])["written"] is None
 
