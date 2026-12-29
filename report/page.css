@@ -67,7 +67,7 @@ details > p { font-size: 13px; margin-top: 6px; max-width: 75ch; }
 .alarm { border-left: 4px solid var(--critical); padding: 6px 0 6px 12px; margin-top: 16px; }
 .story h3 { font-size: 17px; margin-bottom: 8px; text-wrap: balance; }
 .story h4 { font-size: 13px; font-weight: 600; margin: 12px 0 2px; }
-.story > p.quiet { font-size: 13px; margin-top: 10px; }
+.story > div > p.quiet { font-size: 13px; margin-top: 10px; }
 .cause { border-left: 3px solid var(--gray); padding-left: 12px; margin: 12px 0; }
 .cause.likely, .cause.confirmed { border-color: var(--blue); }
 .cause h4 { margin-top: 0; }

@@ -267,6 +267,12 @@ def test_a_count_of_states_says_over_which_period(ready):
     assert wrong("Over the same year, prices moved together. It fell by more than 30% in {f5} states.", year, "Zepbound", fell) == ""
     assert "from the quarter before" in wrong("Over the same year, prices moved together. Only {f5} states saw it fall by more than 30%.", quarter, LAST, fell)
     assert "from a year before" in wrong("It moved over the year and from the quarter before. It fell by more than 30% in {f5} states.", year, "Zepbound", fell)
+    # "Not only Illinois" needs one other state, so the count before it is enough. "Only Illinois" isn't covered by it
+    fine = "Over the same year, it fell by more than 30% in {f5} states. "
+    assert wrong(fine + "So it is not a change in Illinois alone.", year, "Zepbound", fell) == "" == wrong(fine + "It isn't local, and not something only Illinois did.", year, "Zepbound", fell)
+    assert "speaks for every state" in wrong(fine + "So it is Illinois alone.", year, "Zepbound", fell)
+    assert "speaks for every state" in wrong(fine + "It did not stop, so only Illinois moved.", year, "Zepbound", fell)
+    assert "speaks for every state" in wrong("So it is not a change in Illinois alone.", year, "Zepbound", fell)  # no count before it
     # How many states reported a drug says nothing about how it moved there
     assert "speaks for every state" in wrong("Other states did not see it: {f5} states reported it.", quarter, LAST, "states_reporting")
 

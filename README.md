@@ -4,7 +4,7 @@ Two agents that audit and explain Medicaid drug spending data. The first works o
 
 It covers every drug Illinois Medicaid pays for. No drug is singled out: each report leads with whatever moved most that quarter.
 
-> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. Both agents are written and run on the real data. The audit agent has its final score: on 14 cases it had never seen, it released no wrong numbers, against 2 for the simple SQL rules ([results](#final-score)). It has also reviewed the real held numbers: 93.9% of Q1 2026 spending is approved, and 65 cases wait for a person ([first audit](#first-audit)). The insight agent then writes three short stories from the approved numbers. Every run makes a [report page](#what-it-delivers) with the error report, the dashboard and the stories; here is [a sample](#sample-page). What is left is in [Phases](#phases).
+> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. Both agents are written and run on the real data. The audit agent has its final score: on 14 cases it had never seen, it released no wrong numbers, against 2 for the simple SQL rules ([results](#final-score)). It has also reviewed the real held numbers: 93.9% of Q1 2026 spending is approved, and 65 cases wait for a person ([first audit](#first-audit)). The insight agent then writes three short stories from the approved numbers. It can cite the web for what happened outside the data. Every run makes a [report page](#what-it-delivers) with the dashboard, the stories and a list of what needs attention; here is [a sample](#sample-page). What is left is in [Phases](#phases).
 
 ## Why
 
@@ -42,7 +42,7 @@ flowchart TD
 5. **Collect documents:** code checks official sites for new notices, saves the relevant ones and matches them to the flags. See [Document library](#document-library).
 6. **Audit agent:** starts only when the pipeline has completed, and reviews Illinois only, to keep costs low. On the dashboard, the typical state counts every number other states reported, because nobody reviews theirs. Code gathers the basic evidence. All the held quarters of one drug are one case, because they often have one story. When a whole state is held for one reason, that is one case, not hundreds. The agent investigates each case with SQL first, then the document library, and searches online only as a last resort. Every flagged number gets its own result: real change (approved), data error or unclear.
 7. **Handoff:** code passes on what the audit agent found. See [Handoff](#handoff-from-the-audit-agent-to-the-insight-agent).
-8. **Insight agent:** starts only then. It tells the story behind the approved numbers, cites its sources and recommends next steps. It doesn't check the numbers again.
+8. **Insight agent:** starts only then. It first looks online for events that may explain the biggest changes, then tells the story behind the approved numbers, cites its sources and recommends next steps. It doesn't check the numbers again.
 
 **The gate:** approval is per number, so one bad state doesn't block the rest. Numbers with no flags are approved automatically. The insight agent sees a copy of the data in which Illinois's held numbers are blank. If the pipeline fails, neither agent starts.
 
@@ -57,7 +57,7 @@ flowchart TD
 - Held movement is always shown beside approved movement. The checks hold the biggest movers on purpose, so approved numbers alone can point the wrong way: before the largest ones were settled, Q1 2026 looked up $5.5 million in a year, while reported spending fell $14.1 million.
 - The insight agent may say a total rose or fell only if the held changes, added together, are too small to turn it around, and the reported totals point the same way.
 - The insight agent is told what is held, but not the values.
-- When a person settles a number, the page is made again at once and every saved story is checked against the new data. One that no longer holds is left off. New stories take one command, because they cost about a cent and a half.
+- When a person settles a number, the page is made again at once and every saved story is checked against the new data. One that no longer holds is left off. New stories take one command, because they cost a few cents.
 
 These rules are code checks, not decisions made by an agent.
 
@@ -90,7 +90,7 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 |---|---|
 | `pipeline/` | Download, load, health check, drug lists, document library and the run command |
 | `dbt/` | Drug names and types, metrics and SQL checks. Limits are in `dbt_project.yml` |
-| `agent/` | The audit agent: its instructions, the evidence it is shown, its tools and limits, the code that checks its answers, and the handoff. Also the insight agent: its instructions, and the code that fills in figures and checks each story. `web.py` looks things up online, for the comparison only |
+| `agent/` | The audit agent: its instructions, the evidence it is shown, its tools and limits, the code that checks its answers, and the handoff. Also the insight agent: its instructions, and the code that fills in figures and checks each story. `web.py` looks things up online and checks each quote |
 | `report/` | The script that makes the report page, and the page's layout, styles and charts |
 | `sample/` | One finished report page, with two pictures of it |
 | `evaluation/` | The 28 test cases, their answers, and the scripts that plant errors, run the agent, score results and compare versions of the stories |
@@ -104,7 +104,7 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 | SQL checks | Find the problem |
 | Document collector (code) | Finds and saves official documents that may explain it |
 | Audit agent | Investigates, decides the likely cause and writes the error report |
-| Insight agent | Tells the story behind approved numbers and recommends next steps |
+| Insight agent | Looks online for what may explain the biggest changes, tells the story behind approved numbers and recommends next steps |
 | Human reviewer | Settles the doubtful cases with a short command |
 
 **Rules for the audit agent**
@@ -198,7 +198,10 @@ Sonnet gets one try per case. The numbers in a case can explain each other, so i
 
 **Rough cost of a run:** on the practice cases, Haiku cost about a quarter of a cent per case and Sonnet about 4 cents, so a full review of 92 cases should be about $0.25, plus up to about $0.20 for 5 on Sonnet. Each run also has a spending limit. Cases are reviewed from the largest dollars down, so if the limit is reached, only the smallest are left, and they stay held.
 
-**The insight agent uses Haiku alone.** Writing three stories took one or two calls and 1 to 2 cents a page, with a limit of 5 cents. There is no Sonnet step, because nothing tells code which story is weak: in the audit, Haiku and the simple rules answer the same question and can disagree, but nothing else writes a story.
+**The insight agent uses Haiku alone, with web search.**
+- **Cost:** about 2.5 cents for each of the 10 biggest changes it looks up, and about 2 cents to write the stories. That is 25 to 30 cents for a new quarter, with a limit of 40 cents.
+- **Lookups are saved.** The same question about the same drug is never paid for twice, and if nothing changed, a run costs nothing.
+- **No Sonnet step,** because nothing tells code which story is weak: in the audit, Haiku and the simple rules answer the same question and can disagree, but nothing else writes a story.
 
 Model names and limits are settings. Fine-tuning is not planned.
 
@@ -315,7 +318,7 @@ Amounts under $250,000 are skipped, except by `invalid_values`, `zero_spend` and
 
 ## What it delivers
 
-The intended reader is a state Medicaid pharmacy analyst. Each run produces one HTML page with three parts.
+The intended reader is a state Medicaid pharmacy analyst. Each run produces one HTML page. It always has the same order: charts on top, the stories below them, and what needs attention last. Only the data and the words change.
 
 ```bash
 .venv/bin/python -m report.build --open   # make a page now and open it. Free, about 5 seconds
@@ -333,18 +336,9 @@ The intended reader is a state Medicaid pharmacy analyst. Each run produces one 
 
 ![The dashboard: headline numbers, spending against the typical state, and what moved most over a year](sample/dashboard.png)
 
-![Three stories, each with a cause labeled likely or possible, a comparison with other states and a next step](sample/stories.png)
+![Stories, each beside a chart of its drug in Illinois and the typical state, with a cause labeled likely or possible and the web source it cites](sample/stories.png)
 
-### 1. Error report
-
-What needs fixing or attention, sorted by the dollars in question. Each finding has a cause, evidence, severity and next step. Data errors are listed separately from cases that need human review, and a quarter held as a whole is one finding at the top. The three largest of each kind are shown; the rest open with a click.
-
-- **Severity** is the dollars in question as a share of the quarter's spending: high from 0.5%, medium from 0.1% (starting guesses).
-- **Every figure the agent cited is looked up again** when the page is made. One that no longer matches is left out, together with an explanation that quotes it, and the page says so.
-- **What the file checks noted** is at the top if it is about Illinois or a whole file. Notes about other states are a list you can open, because they can only move the typical state.
-- **Approved after a review** is a list of its own, with the reason and who decided.
-
-### 2. Dashboard
+### 1. Dashboard
 
 **The layout never changes; the data fills it.** Charts pick drugs by rank, such as "largest increase", never by name. If diabetes drugs lead this quarter and something else leads the next, the same charts show it.
 
@@ -360,9 +354,9 @@ What needs fixing or attention, sorted by the dollars in question. Each finding 
 
 It shows the latest quarter with at least 90% of Illinois's spend approved after the audit. The share approved is always visible, so a partial total isn't mistaken for the full one.
 
-**Where that stands:** Q1 2026 is 93.9% approved, so the insight agent can cover it. Q2 2026 is fully held, because prescriptions for all drugs fell 29%. That problem leads the error report.
+**Where that stands:** Q1 2026 is 93.9% approved, so the insight agent can cover it. Q2 2026 is fully held, because prescriptions for all drugs fell 29%. The line at the top of the page says so.
 
-### 3. Story and recommendations
+### 2. Story and recommendations
 
 Shown below the dashboard, under "What it means". Three short stories, each about one drug or a few with one shared story:
 
@@ -370,6 +364,16 @@ Shown below the dashboard, under "What it means". Three short stories, each abou
 2. **Why:** the likely reason and the figures that point to it, or that the data doesn't show one
 3. **Other states:** whether the typical state moved the same way
 4. **Next:** one specific thing to check, watch or compare, or "no action needed"
+5. **From the web:** the sources it cites, each with the words on the page that say so
+
+**Each story has its own charts,** up to two: the drug in Illinois against the typical state, by quarter, with the quarter a year ago set to 100. Code draws them and picks what to show: the price if that moved more over the year, otherwise prescriptions. A chart ends exactly where the story's figures do. A held quarter is a gap, and a dashed line marks when a cited source says something changed.
+
+**What the web may add:**
+- For each of the 10 biggest changes, Haiku searches at most twice and hands in at most 2 facts.
+- A fact counts only if code finds the quote word for word on a page it read, the quote is about that drug, and the date fits.
+- It may say what happened, never what that did to spending. Code checks that the quote is on the page, not that the page is right.
+- **It never makes a cause surer.** The labels below come from the audit alone.
+- Any site can be cited, not only official ones. Pages are read by this project's own code, which follows each site's rules for scripts, and every page is saved.
 
 At least one story is about a large change with a reviewed cause, and one about a large change nobody has explained. Fewer than three is fine if the numbers don't support three.
 
@@ -385,7 +389,7 @@ At least one story is about a large change with a reviewed cause, and one about 
 
 A story with several drugs gets the label of its least certain one.
 
-**Code also refuses a story that** uses a held number, says total spending rose or fell when that isn't settled, brings in anything that isn't in the tables, mixes up a change over a year and one over a quarter, gives a count of states without saying which of the two it covers, or speaks for every state when it only has the typical one. The agent gets one correction. What still fails is dropped, and the other stories stay.
+**Code also refuses a story that** uses a held number, says total spending rose or fell when that isn't settled, brings in anything that is neither in the tables nor in a source it cites, mixes up a change over a year and one over a quarter, gives a count of states without saying which of the two it covers, or speaks for every state when it only has the typical one. The agent gets two corrections. What still fails is dropped, and the other stories stay.
 
 **Code can't tell whether the reasoning is good.** Every figure can be right and the sentence still wrong. Reading the test stories against the tables turned up three such mistakes:
 
@@ -395,9 +399,20 @@ A story with several drugs gets the label of its least certain one.
 | Only 10 states saw a sharp fall, beside a year's change | 10 was the count from the quarter before. Over the year it was 16 | Refused by code, and the agent gets the yearly counts too |
 | Another drug's gain suggests that patients switched | Both drugs had grown, so neither explains the other | Only an instruction |
 
+Code can also be too strict. It dropped a sound story about Jardiance on December 28, 2026, for the words "not a change in Illinois alone", though the sentence before gave the count of 51 states. The rule now allows that, and the same answer was checked again without asking the model.
+
 So read the stories as leads to check, as the page says.
 
 Saved stories are checked again, for free, each time a page is made. If nothing changed since the last ones, no model is asked. Recommendations stay within what the data supports: it leaves out rebates and health outcomes.
+
+### 3. Error report
+
+Shown last, under "What needs attention". One line at the top of the page says how much is held and links here. It lists what needs fixing, sorted by the dollars in question. Each finding has a cause, evidence, severity and next step. Data errors are listed separately from cases that need human review, and a quarter held as a whole is one finding at the top. The three largest of each kind are shown; the rest open with a click.
+
+- **Severity** is the dollars in question as a share of the quarter's spending: high from 0.5%, medium from 0.1% (starting guesses).
+- **Every figure the agent cited is looked up again** when the page is made. One that no longer matches is left out, together with an explanation that quotes it, and the page says so.
+- **What the file checks noted** is at the top if it is about Illinois or a whole file. Notes about other states are a list you can open, because they can only move the typical state.
+- **Approved after a review** is a list of its own, with the reason and who decided.
 
 ## Evaluation
 
@@ -496,7 +511,7 @@ The 92 real held numbers, reviewed on 2026-12-28 for $0.44:
 - **The test cases didn't predict this.** There, code turned down no approval except those over $5 million. The real cases are mostly smaller and messier, which is probably why.
 - **Few of them mattered for the report.** Q1 2026 was 89.3% approved, and either of the two largest, Jardiance or Eliquis, would have taken it past 90%.
 - **At least two of the 15 "errors" are false alarms.** Stelara shows about 3 units per prescription, against 1 in the typical state, because Illinois uses more of a drug code that is counted in small units. Other states report about 70 units per prescription for that code too. The agent couldn't see that, and gave five quarters of the same pattern three different verdicts, because each quarter was its own case.
-- **It can read too much into a date.** It took March 2025, the date of the oldest saved drug list, for a change in coverage of Humira and Vraylar. Both were held because they are over $5 million, which hid the weak reason. The review command now checks the reason again and warns about it.
+- **It gave a reason its source couldn't show.** It took March 2025, the date of the oldest saved drug list, for a change in coverage of Humira and Vraylar. A first list can't show a change. Both were held because they are over $5 million, which hid the weak reason. The review command now checks the reason again and warns about it. The web search later showed that the guess wasn't far off: one Illinois managed care plan stopped preferring Humira in April 2025, and another made Vraylar preferred in March 2025.
 
 ### Three fixes after the first audit
 
@@ -529,7 +544,7 @@ The agent then reviewed the 18 affected cases again, for $0.05:
   | Eliquis, Q1 2026 | Real price cut | Price -42%, and -38% in the typical state; 50 of 51 other states fell sharply; prescriptions +4% |
   | Humira, Q3 2025 | Patients moved to Simlandi | Humira lost 2,650 prescriptions and Simlandi gained 1,652, at a steady price |
   | Humira, Q2 2025 | Patients moved to Simlandi | Humira lost 1,203 and Simlandi gained at least 771. Two hidden rows the quarter before hold at most 20. The rest of the fall isn't explained |
-  | Vraylar, Q2 2025 | Left held | Prescriptions rose 36% only in Illinois, and nothing in the data says why |
+  | Vraylar, Q2 2025 | Left held | Prescriptions rose 36% only in Illinois, and nothing in the data says why. The web search later found a possible reason: one Illinois plan made it preferred in March 2025 |
 - **Price changes were overstated.** They were measured against the average of the two quarters and shown as if against the earlier one, so a 45% fall read as 57%. The percentage is now the plain change for the same products. What gets flagged still uses the old measure, because it treats a rise and the fall that undoes it alike; so no flag and no decision changed, and every approval still passes the code checks.
 - **A rebuild could cancel a decision by chance.** Totals ending in half a unit rounded up or down at random, which changes a number's fingerprint. They now round the same way every time.
 - **The same evidence can get two answers.** The first audit called all of Q2 2026 a data error (part of the state's data is missing). This time, with the same tables, the agent called it unclear. It stays held, and a person can still call it an error.
@@ -540,15 +555,21 @@ The agent then reviewed the 18 affected cases again, for $0.05:
 - **Broken on purpose:** the tests give code about 20 kinds of bad story, such as a typed number, a wrong direction or a held drug. All are refused.
 - **Planted errors stay out.** On the demo copy, the SQL checks held all four drugs with planted errors, none of their values reached the agent, and no story named them. (Whether the audit agent would release one is what the [final score](#final-score) measures.) That test used an earlier demo copy, which was 87.1% approved, so the 90% rule was lowered for it. The errors now sit in four smaller drugs, and the copy is 92.4% approved before the audit, enough for stories under the normal rule. The new copy hasn't been through a paid run yet.
 
-**Which stories are best?** Whether a story is worth reading can't be checked by code, so a person compares three versions of the same page without knowing which is which:
+**Which stories are best?** Whether a story is worth reading can't be checked by code, so on December 28, 2026, the owner read three versions of the same page without knowing which was which, and **chose Haiku with web search**:
 
-| Version | What it adds |
-|---|---|
-| **Haiku** | Nothing. This is what the page uses today |
-| **Haiku with web search** | First, Haiku searches the open web for each of the 10 biggest changes: at most 2 searches and 2 facts per drug. A fact counts only if code finds its quote word for word on a page it read, the page names the drug, and the date fits |
-| **Sonnet** | A stronger model writes the stories. No web search |
+| Version | What it adds | Cost | Stories passed | Stories refused |
+|---|---|---|---|---|
+| **Haiku** | Nothing. This is what the page used until then | $0.02 | 3 | 0 |
+| **Haiku with web search** (chosen) | Haiku first searches the open web for the biggest changes, as described in [the stories](#2-story-and-recommendations) | $0.24 | 1 | 2 |
+| **Sonnet** | A stronger model writes the stories. No web search | $0.17 | 2 | 1 |
 
-All three get the same tables, instructions, checks and one correction, and each runs once. A web page never makes a cause surer: the labels work as before. Pages are read by this project's own code, which follows each site's rules for scripts, and every page is saved. The reading page also shows stories that code refused, marked as refused, because they still show what a version found. That was added after the first comparison, for every version alike.
+All three got the same tables, instructions and checks, and each ran once.
+
+- **This is one reader and one run each,** so it shows a preference, not that one version is always better.
+- **It wasn't fully blind.** The web version shows its links.
+- **The refused stories were refused for wording,** and shown to the reader with that mark. One of the causes was an example in the instructions that broke a rule itself. That is fixed, and the agent now gets a second correction.
+- **Two checks became stricter** after reading the web version's sources: a quote must be about the drug itself, and a claim may not say what an event did to spending. Two of its seven facts don't pass anymore.
+- **The page's stories were written again** after the choice, so they aren't the ones that were compared.
 
 ```bash
 .venv/bin/python -m evaluation.compare --limit 1.00   # paid. Writes a page with versions A, B and C to data/comparison/
@@ -589,8 +610,9 @@ All three get the same tables, instructions, checks and one correction, and each
   - [x] The first audit of the real held numbers
   - [x] The largest ones are settled
   - [ ] Limited online search
-- [ ] **5. Insight agent and HTML page**
+- [x] **5. Insight agent and HTML page**
   - [x] The page, with the error report and dashboard, and the script that makes a new one after every run
-  - [x] The insight agent: three short stories per page, on Haiku, with no web search. It points to figures, and code fills them in
-  - [ ] A final round that compares three versions on the same data, read without knowing which is which: Haiku, Haiku with full web search, and Sonnet without it
+  - [x] The insight agent: three short stories per page, on Haiku. It points to figures, and code fills them in
+  - [x] A final round that compares three versions on the same data: Haiku, Haiku with full web search, and Sonnet without it. Web search was chosen
+  - [x] Charts for each story, and the final order of the page
 - [ ] **6. Demo:** plant errors, run everything on the latest quarter and reveal the answer key

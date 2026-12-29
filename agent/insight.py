@@ -39,6 +39,7 @@ SOME_STATES = re.compile(r"\b(most|nearly all|almost all|nearly every|almost eve
 # A claim about every other state. The typical state is only the one in the middle, so it can't carry it
 ALL_OTHERS = re.compile(r"\b(than|unlike) (?:in )?(?:the |any |all )?other states?\b|\bother states (?:did|didn['’]t|have|haven['’]t|moved|saw|stayed|were|weren['’]t|barely|hardly|rose|fell|kept)\b|"
                         r"\b(?:only|just) (?:in )?Illinois\b|\bIllinois alone\b|\bno other states?\b", re.I)
+NOT_ONLY = re.compile(r"\bnot\b[^.;:,]{0,25}$", re.I)  # "not a change in Illinois alone" says only that another state moved too
 TOTAL = re.compile(r"\b(total|overall|altogether|statewide|all drugs)\b|\b(drug|Illinois(?:'s|’s)?(?: Medicaid)?(?: drug)?|the state(?:'s|’s)(?: drug)?) spending\b(?! (?:on|for)\b)|\bspent (?:less|more)\b(?! (?:on|for)\b)", re.I)
 MOVED = re.compile(rf"\b({FELL}|{ROSE}|less|more)\b", re.I)
 HEDGED = re.compile(r"\b(may|might|could|possibl[ey]|suggests?|perhaps|unclear|unknown|(?:doesn't|don't|does not|do not|can't|cannot) (?:show|say|explain|tell))\b", re.I)
@@ -208,7 +209,7 @@ def problems_of(h: dict, story: dict, taken: set[str] = frozenset()) -> list[str
             out.append(f"{p} gives an amount in words ({m[0]}). Point to a figure instead")
         if m := HIDDEN.search(re.sub(r"\{[fw]\d+\}", "", said[p])):
             out.append(f"{p} mentions something the reader can't see: {m[0]}")
-        before = ""
+        before, moved = "", False
         for s in sentences(said[p]):
             mine = {i: figures[i] for i in re.findall(r"\{(f\d+)\}", s) if i in figures}
             seen += " " + s
@@ -219,8 +220,10 @@ def problems_of(h: dict, story: dict, taken: set[str] = frozenset()) -> list[str
             if m := SOME_STATES.search(s):
                 if not any(f.where != ILLINOIS for f in mine.values()):
                     out.append(f"\"{m[0]}\" needs a figure about other states in the same sentence")
-            if m := ALL_OTHERS.search(s):
-                if not any(f.over for f in mine.values()):
+            moved, moved_before = any(f.over and f.value > 0 for f in mine.values()), moved
+            for m in ALL_OTHERS.finditer(s):
+                backed = "Illinois" in m[0] and NOT_ONLY.search(s[:m.start()]) and moved_before
+                if not backed and not any(f.over for f in mine.values()):
                     out.append(f"\"{m[0]}\" speaks for every state. Say \"the typical state\", or give a count of states that moved in the same sentence")
             for i, f in mine.items():
                 right, other = (YEAR, LAST) if f.over == 4 else (LAST, YEAR)
@@ -406,6 +409,8 @@ def for_page(db: Path, quarter: str) -> dict:
         story = from_kept(h, story)
         if not problems_of(h, story, {d for s in good for d in s["drugs"]}):
             good.append(story)
+    rank = {m["drug"]: i for i, m in enumerate(h["changes"])}  # the story about the most dollars comes first
+    good.sort(key=lambda s: min(rank.get(d, len(rank)) for d in s["drugs"]))
     return {"written": last["written_at"], "model": last["model"], "stories": [card(h, s) for s in good], "outdated": len(given) - len(good)}
 
 

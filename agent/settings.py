@@ -15,7 +15,7 @@ class Model:
 # Prices checked 2026-12-28. Haiku costs five times more for prompts over 100,000 tokens; MAX_PROMPT avoids that.
 FIRST = Model("claude-haiku-5-5", "medium", 8, 0.05, (0.10, 0.125, 0.01, 0.50))    # reads every case
 SECOND = Model("claude-sonnet-5-6", "medium", 4, 0.25, (2.00, 2.50, 0.10, 10.00))  # a second look at a few
-# Writes the stories: one call and at most one correction. It weighs every table at once: a first reply is about 15,000 tokens
+# Writes the stories: one call and at most two corrections. It weighs every table at once: a first reply is about 15,000 tokens
 WRITER = Model("claude-haiku-5-5", "medium", 3, 0.05, (0.10, 0.125, 0.01, 0.50), 32_000)
 
 # Looks up one drug on the web, before the stories are written

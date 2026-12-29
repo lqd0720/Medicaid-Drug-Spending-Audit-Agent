@@ -1,6 +1,6 @@
 """Three versions of the stories, side by side, without saying which is which: python -m evaluation.compare [--reveal]
 
-Haiku, Haiku with facts from the web, and Sonnet get the same handoff, instructions, checks and one correction.
+Haiku, Haiku with facts from the web, and Sonnet get the same handoff, instructions, checks and corrections.
 Each runs once, and its first result counts. The page names them A, B and C in random order. Which is which is
 in key.json, for after you have chosen. This calls a paid service. Nothing goes on the report page.
 """
@@ -26,7 +26,7 @@ ASK = ("Which version tells you something the charts don't?", "Which one has the
 
 
 def refused(h: dict, dropped: list[dict]) -> list[dict]:
-    """Stories code turned down after one correction. The report page would leave them out. Here they show what a version had to say, with the reason."""
+    """Stories code turned down in the end. The report page would leave them out. Here they show what a version had to say, with the reason."""
     out = []
     for s in dropped:
         try:
@@ -37,7 +37,7 @@ def refused(h: dict, dropped: list[dict]) -> list[dict]:
 
 
 def versions(client, h: dict, budget: Budget, folder: Path) -> dict[str, dict]:
-    """What each version wrote. Sonnet goes last, with what is left: it needs room for one correction, as the others have."""
+    """What each version wrote. Sonnet goes last, with what is left: it needs room for its corrections, as the others have."""
     folder.mkdir(parents=True, exist_ok=True)
 
     def keep(version: str, r: insight.Result, mine: dict, **more) -> dict:

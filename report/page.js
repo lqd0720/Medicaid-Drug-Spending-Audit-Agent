@@ -353,7 +353,7 @@ function story(s) {
   const words = el("div", {}, el("h3", {}, s.title), el("p", {}, s.what_changed),
     el("div", { class: "cause " + s.label }, el("h4", {}, label), el("p", {}, s.why), el("p", { class: "quiet" }, s.causes.length ? `The review found: ${s.causes.join("; ")}. ${note}` : note)),
     el("h4", {}, "Other states"), el("p", {}, s.comparison), el("h4", {}, "Next"), el("p", {}, s.next_step),
-    s.web.length > 0 && [el("h4", {}, "From the web"), el("ol", { class: "web" }, s.web.map((w) => el("li", {}, el("a", { href: /^https?:/.test(w.url) ? w.url : undefined, rel: "noreferrer" }, w.title), ` (${w.site}, about ${month(w.when)}): \u201c${w.quote}\u201d`)))],
+    s.web.length > 0 && [el("h4", {}, "From the web"), el("ol", { class: "web" }, s.web.map((w) => el("li", {}, el("a", { href: /^https?:/.test(w.url) ? w.url : undefined, rel: "noreferrer" }, w.site), `, about ${month(w.when)}: \u201c${w.quote}\u201d`)))],
     s.in_review.map((r) => el("p", { class: "quiet" }, `Still in review and left out: ${r.drug}, ${listed(r.quarters)}.`)),
     more("Figures and sources", table(["Drug", "Figure", "Where", "When", "Value"], s.figures.map((f) => [f.about, upper(f.what), upper(f.where), f.when || "", f.text])),
       s.sources.length > 0 ? el("ul", {}, s.sources.map((x) => el("li", {}, el("a", { href: /^https?:/.test(x.url) ? x.url : undefined }, x.title), `, ${day(x.published + "T12:00")}`)))
