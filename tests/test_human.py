@@ -135,3 +135,32 @@ def test_a_reason_that_does_not_hold_is_never_the_default(cms, model, capsys):  
     assert status(cms, "Wegovy", "2026-Q1") == ("held", "needs a person", "agent")
     human.run(cms.dir, "Wegovy", read=types("a", "", "5"))
     assert latest(cms, "Wegovy")["cause"] == "use_change" and latest(cms, "Wegovy")["evidence"] == "[]"
+
+
+def for_the_owner(cause="coverage_change", value="0"):
+    with_figures = [{"table": "T1", "row": LAST_WEGOVY, "column": c, "value": v, "shows": "the price stood still"} for c, v in (("price_change_pct", value), ("quarter", LAST_WEGOVY))]
+    return [{"drug": "Wegovy", "quarter": LAST_WEGOVY, "verdict": "approve", "cause": cause, "explanation": "Coverage ended.", "evidence": with_figures}]
+
+
+LAST_WEGOVY = "2026-Q1"
+
+
+def test_a_decision_made_for_the_owner_says_so_and_can_be_changed(audited, capsys):
+    before = status(audited, "Wegovy", "2026-Q1")
+    with pytest.raises(ValueError, match="the value is"):  # a wrong figure saves nothing
+        human.on_behalf(audited.dir, "Claude, asked by the owner", for_the_owner(value="12"))
+    assert status(audited, "Wegovy", "2026-Q1") == before
+    human.on_behalf(audited.dir, "Claude, asked by the owner", for_the_owner())
+    assert status(audited, "Wegovy", "2026-Q1") == ("approved", None, "person")
+    h = handoff.build(audited.dir / "audit.duckdb")
+    reason, = [r for r in h["reasons"] if r["drug"] == "Wegovy"]
+    assert reason["certainty"] == "likely" and "a person approved" not in handoff.text(h) and len(reason["figures"]) == 2
+    human.run(audited.dir, "Wegovy", read=types("e", "7"))
+    shown = capsys.readouterr().out
+    assert "Claude, asked by the owner decided before: approve" in shown and "You decided before" not in shown
+    assert {x["why"] for x in handoff.build(audited.dir / "audit.duckdb")["held"] if x["drug"] == "Wegovy"} == {"data error: part of one drug's data is missing or hidden"}
+
+
+def test_an_error_called_for_the_owner_stays_likely(audited):
+    human.on_behalf(audited.dir, "Claude, asked by the owner", [d | {"verdict": "data error"} for d in for_the_owner("incomplete_drug")])
+    assert {x["why"] for x in handoff.build(audited.dir / "audit.duckdb")["held"] if x["drug"] == "Wegovy"} == {"likely data error: part of one drug's data is missing or hidden"}

@@ -4,7 +4,7 @@ Two agents that audit and explain Medicaid drug spending data. The first works o
 
 It covers every drug Illinois Medicaid pays for. No drug is singled out: each report leads with whatever moved most that quarter.
 
-> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The audit agent and its handoff to the insight agent are written. The audit agent has its final score: on 14 cases it had never seen, it released no wrong numbers, against 2 for the simple SQL rules ([results](#final-score)). It has also reviewed the real held numbers: 90.3% of Q1 2026 spending is approved, and 69 cases wait for a person ([first audit](#first-audit)). The insight agent and report page are not built; see [Phases](#phases).
+> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The audit agent and its handoff to the insight agent are written. The audit agent has its final score: on 14 cases it had never seen, it released no wrong numbers, against 2 for the simple SQL rules ([results](#final-score)). It has also reviewed the real held numbers: 93.9% of Q1 2026 spending is approved, and 65 cases wait for a person ([first audit](#first-audit)). The insight agent and report page are not built; see [Phases](#phases).
 
 ## Why
 
@@ -75,7 +75,7 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 
 | Table | What it holds |
 |---|---|
-| `dashboard_summary` | Everything the dashboard draws for Illinois: the state total, each drug type and each drug, with ranks. Each change is split into reported, approved and held |
+| `dashboard_summary` | Everything the dashboard draws for Illinois: the state total, each drug type and each drug, with ranks. Each change is split into reported, approved and held. The typical state counts everything other states reported, because nobody reviews their flagged numbers |
 | `metrics_state_drug_quarter` | The core metrics and comparisons, by state, drug and quarter |
 | `drug_status` | Whether Illinois prefers each drug, and when that changed, with a link to the list |
 | `flags` | Odd numbers, with the cause suggested by simple rules |
@@ -334,7 +334,7 @@ What needs fixing or attention, sorted by dollars affected. Each finding has a c
 
 It shows the latest quarter with at least 90% of Illinois's spend approved after the audit. The share approved is always visible, so a partial total isn't mistaken for the full one.
 
-**Where that stands:** Q1 2026 is 90.3% approved, so the insight agent can cover it. Q2 2026 is fully held, because prescriptions for all drugs fell 29%. That problem will lead the error report.
+**Where that stands:** Q1 2026 is 93.9% approved, so the insight agent can cover it. Q2 2026 is fully held, because prescriptions for all drugs fell 29%. That problem will lead the error report.
 
 ### 3. Story and recommendations
 
@@ -468,6 +468,15 @@ The agent then reviewed the 18 affected cases again, for $0.05:
 - **"New drug" released four numbers:** Yeztugo, Sephience, Modeyso and Jascayd. Code turned it down for Voyxact, because other states' values are still hidden.
 - **One earlier approval was wrong to rely on.** Vyjuvek had been approved as a change in use, but Illinois reports 3.7 units per prescription and other states 1.2. It waits for a person now. That showed a gap: the reason explained one of its two flags, and code accepted it. An approval must now explain every flag. That also sent Ravicti ($0.8 million) back to a person, because half of its rows are hidden: 90.3% is approved since, and 69 cases wait.
 - **Humira got worse.** It is one of the test cases: its fall in Q3 2025 is patients moving to rivals. Reviewed alone, the agent got that right twice, in the final test and the first audit. Reviewed together with Q2, it called both quarters unclear. So it was tested five times each way, on Haiku and without saving anything: right 3 times out of 5 alone, and 3 out of 5 grouped. Grouping isn't the cause, and it stays. All four wrong answers rejected the switch because Simlandi gained far fewer dollars than Humira lost, although it also costs far less per prescription. Not fixed yet. Both are over $5 million, so a person decides either way.
+- **Four large numbers were settled by Claude, at the owner's request.** They're recorded that way, are never passed on as "a person approved it", and the owner can change them with `python -m agent.human --drug NAME`. Q1 2026 went from 90.3% to 93.9% approved, and 65 cases wait.
+
+  | Number | Decision | Why |
+  |---|---|---|
+  | Jardiance, Q1 2026 | Real price cut | Price -57%, and -51% in the typical state; 50 of 51 other states fell sharply; prescriptions flat |
+  | Eliquis, Q1 2026 | Real price cut | Price -53%, and -47% in the typical state; 50 of 51 other states fell sharply; prescriptions +4% |
+  | Humira, Q3 2025 | Patients moved to Simlandi | Humira lost 2,650 prescriptions and Simlandi gained 1,652, at a steady price |
+  | Humira, Q2 2025 | Patients moved to Simlandi | Humira lost 1,203 and Simlandi gained at least 771. Two hidden rows the quarter before hold at most 20. The rest of the fall isn't explained |
+  | Vraylar, Q2 2025 | Left held | Prescriptions rose 36% only in Illinois, and nothing in the data says why |
 - **The same evidence can get two answers.** The first audit called all of Q2 2026 a data error (part of the state's data is missing). This time, with the same tables, the agent called it unclear. It stays held, and a person can still call it an error.
 - **Four fewer errors doesn't mean four false alarms fixed.** Two were Stelara. The other two, Avastin and Q2 2026, are now unclear.
 
@@ -505,7 +514,7 @@ The agent then reviewed the 18 affected cases again, for $0.05:
   - [x] Score the whole system on the final half
   - [x] The human review command
   - [x] The first audit of the real held numbers
-  - [ ] A person settles the largest ones
+  - [x] The largest ones are settled
   - [ ] Limited online search
 - [ ] **5. Insight agent and HTML page:** error report, dashboard, story and recommendations
 - [ ] **6. Demo:** plant errors, run everything on the latest quarter and reveal the answer key

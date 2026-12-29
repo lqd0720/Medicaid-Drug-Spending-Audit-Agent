@@ -45,7 +45,18 @@ def rows(con, sql: str, *given) -> list[dict]:
 
 
 def error(x: dict) -> str:
-    return f"{'data error' if x['decided_by'] == 'person' else 'likely data error'}: {ALL_CAUSES[x['cause']]}"
+    return f"{'data error' if x['decided_by'] == 'person' and not x['model'] else 'likely data error'}: {ALL_CAUSES[x['cause']]}"
+
+
+def certainty(d: dict) -> str:
+    """A person's decision names somebody in model only if they made it for the owner; then it says no more than the evidence does."""
+    if d["decided_by"] == "person" and not d["model"]:
+        return "a person approved it"
+    return "backed by an official source" if d["official"] else "likely"
+
+
+# Who made the decision that counts for a number, if it names somebody
+DECIDED = "(select arg_max_null(d.model, d.decided_at) from ops.decisions d where (d.state, d.quarter, d.fingerprint, d.decided_by) = (s.state, s.quarter, s.fingerprint, s.decided_by) and d.drug is not distinct from s.drug)"
 
 
 def ready(con) -> str:
@@ -85,7 +96,7 @@ def reason(con, masked, d: dict) -> dict:
         d["drug"], *dates(shift(d["quarter"], -1), d["quarter"])) if d["official"] else []
     return {"drug": d["drug"], "quarter": d["quarter"], "checks": d["checks"], "explains_spending": bool(SPENDING & set(d["checks"])),
             "cause": d["cause"], "meaning": ALL_CAUSES[d["cause"]], "other_drug": d["other_drug"] if d["cause"] == "switched_drug" else None,
-            "certainty": "a person approved it" if d["decided_by"] == "person" else "backed by an official source" if d["official"] else "likely",
+            "certainty": certainty(d),
             "figures": figures, "figures_left_out": len(cited) - len(figures), "notices": notices, "drug_list": listed}
 
 
@@ -111,7 +122,7 @@ def build(db: Path) -> dict:
         in_scope = "s.state = ? and (s.quarter = ? or (list_contains(?::varchar[], s.drug) and s.quarter between ? and ?))"
         scope = [FOCUS_STATE, quarter, top, first, quarter]
         released = rows(con, f"""
-            select s.drug, s.quarter, s.cause, s.other_drug, d.decided_by, d.official, d.evidence, d.notices,
+            select s.drug, s.quarter, s.cause, s.other_drug, d.decided_by, d.model, d.official, d.evidence, d.notices,
                 (select list(check_name order by check_name) from flags f where f.state = s.state and f.drug = s.drug and f.quarter = s.quarter) as checks
             from number_status s join ops.decisions d using (state, drug, quarter, fingerprint)
             where s.status = 'approved' and s.flags > 0 and d.verdict = 'approve' and d.decided_by = s.decided_by and {in_scope}
@@ -120,7 +131,7 @@ def build(db: Path) -> dict:
         reasons = [reason(con, masked, d) for d in released]
         held = [{"drug": h["drug"], "quarter": h["quarter"],
                  "why": WHY_HELD.get(h["held_because"]) or error(h)}
-                for h in rows(con, f"""select s.drug, s.quarter, s.held_because, s.cause, s.decided_by from number_status s
+                for h in rows(con, f"""select s.drug, s.quarter, s.held_because, s.cause, s.decided_by, {DECIDED} as model from number_status s
                     where s.status = 'held' and {in_scope} order by s.quarter desc, s.drug""", *scope)]
         for q, x in whole_quarters(con, quarter).items():
             why = error(x) if x["verdict"] == "data error" else WHY_HELD["needs a person" if x["verdict"] else "not reviewed"]

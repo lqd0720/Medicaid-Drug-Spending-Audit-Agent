@@ -7,6 +7,9 @@
 --   change           drugs approved in both quarters: the only part the insight agent may explain
 --   held_change      drugs held in either quarter, still waiting for review
 -- What is left over comes from drugs CMS hid in one of the two quarters, which can't be compared.
+--
+-- The typical state is the middle one of what every other state reported, checked or not. Nobody reviews the
+-- other states, so counting only their approved numbers would leave out exactly the drugs that moved everywhere.
 {% set periods = {'quarter': '3 month', 'year': '1 year'} %}
 with numbers as (
     select m.state, m.drug, m.drug_type, m.quarter_start, m.quarter, m.spend, m.prescriptions, m.price_effect, s.status
@@ -43,6 +46,7 @@ totals as (
         sum(prescriptions) filter (status = 'approved') as prescriptions,
         {% for p in periods %}
         sum(spend) - sum(base_{{ p }}) as reported_change_from_last_{{ p }},
+        (sum(spend) - sum(base_{{ p }})) / nullif(sum(base_{{ p }}), 0) as reported_change_from_last_{{ p }}_pct,
         sum(spend - base_{{ p }}) filter (pair_{{ p }} = 'approved') as change_from_last_{{ p }},
         sum(base_{{ p }}) filter (pair_{{ p }} = 'approved') as base_last_{{ p }},
         coalesce(sum(spend - base_{{ p }}) filter (pair_{{ p }} = 'held'), 0) as held_change_from_last_{{ p }},
@@ -65,19 +69,23 @@ compared as (
             and sign(change_from_last_{{ p }}) = sign(reported_change_from_last_{{ p }}), false)
             as last_{{ p }}_direction_is_clear,
         {% endfor %}
-        approved_spend / nullif(spend, 0) as approved_share
+        approved_spend / nullif(spend, 0) as approved_share,
+        -- For the trend: the first quarter is 100
+        case when level = 'state' then
+            100 * spend / first_value(spend) over (partition by state, level order by quarter_start) end as spend_index
     from totals
 ),
 typical as (
     select level, name, quarter_start,
         {% for p in periods %}
-        case when count(change_from_last_{{ p }}_pct) >= {{ var('min_peers') }}
-             then median(change_from_last_{{ p }}_pct) end as typical_change_from_last_{{ p }}_pct{{ ',' if not loop.last }}
+        case when count(reported_change_from_last_{{ p }}_pct) >= {{ var('min_peers') }}
+             then median(reported_change_from_last_{{ p }}_pct) end as typical_change_from_last_{{ p }}_pct,
         {% endfor %}
+        median(spend_index) as typical_spend_index
     from compared where state <> '{{ var("focus_state") }}'
     group by all
 )
-select c.*, t.typical_change_from_last_quarter_pct, t.typical_change_from_last_year_pct,
+select c.*, t.typical_change_from_last_quarter_pct, t.typical_change_from_last_year_pct, t.typical_spend_index,
     -- "All other drugs" always comes last: it is a remainder, not a finding
     rank() over (w order by name = 'All other drugs', approved_spend desc, name) as rank_by_spend,
     rank() over (w order by name = 'All other drugs', change_from_last_year desc nulls last, name) as rank_by_increase,

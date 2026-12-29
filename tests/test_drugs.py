@@ -115,3 +115,20 @@ def test_a_held_fall_cannot_turn_into_a_rise(cms):
         assert q("year", "2026-Q2") == (rise + fall, 0.0, rise + fall, True, True)
         assert con.execute("""select name from dashboard_summary where level = 'drug'
             and quarter = '2026-Q1' and rank_by_held_change = 1""").fetchone() == ("Bigpill",)
+
+
+def test_the_typical_state_counts_moves_nobody_reviewed(cms):
+    """A drug's use halves in every state. The checks hold all of those numbers, and only Illinois's are ever reviewed."""
+    others = {r[1] for r in cms.rows["sdud_2026"]} - {"IL", "XX"}
+    for row in cms.rows["sdud_2026"]:
+        if row[2] == "88888000001":
+            row[10], row[11] = f"{float(row[10]) / 2:.3f}", str(round(int(row[11]) / 2))
+            row[12] = row[13] = f"{float(row[12]) / 2:.2f}"
+    cms.publish()
+    run(cms.dir, download=False)
+    with duckdb.connect(str(cms.dir / "audit.duckdb"), read_only=True) as con:
+        assert con.execute("select count(*) from number_status where drug = 'Bigpill' and quarter = '2026-Q1' and status = 'held' and state <> 'IL'").fetchone()[0] == len(others)
+        typical, = con.execute("select typical_change_from_last_quarter_pct from dashboard_summary where level = 'drug' and name = 'Bigpill' and quarter = '2026-Q1'").fetchone()
+        assert typical == pytest.approx(-0.5, abs=0.01)
+        first, last = con.execute("select min(typical_spend_index), arg_max(typical_spend_index, quarter) from dashboard_summary where level = 'state'").fetchone()
+        assert first == last < 60  # the trend starts at 100 and shows the same fall

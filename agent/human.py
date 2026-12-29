@@ -20,7 +20,7 @@ from pipeline.run import run_dbt
 
 from . import packet, rules, settings
 from .causes import ALL_CAUSES, CAUSES
-from .checks import cause_problem
+from .checks import cause_problem, evidence_problems
 from .data import open_data
 from .run import newest_quarter, whole_quarters
 
@@ -55,6 +55,9 @@ def waiting(con, quarter: str, drug: str | None = None) -> list[dict]:
         found = dicts(con, """select * from ops.decisions where decided_by = 'agent' and state = $state and drug is not distinct from $drug
             and quarter = $quarter and fingerprint = $mark order by decided_at desc limit 1""", key | {"mark": x["fingerprint"]})
         x["agent"] = found[0] if found else None
+        by = con.execute("""select model from ops.decisions where decided_by = 'person' and state = $state and drug is not distinct from $drug
+            and quarter = $quarter and fingerprint = $mark order by decided_at desc limit 1""", key | {"mark": x["fingerprint"]}).fetchone()
+        x["by"] = by and by[0]
     return out
 
 
@@ -73,7 +76,7 @@ def card(x: dict) -> str:
     if x["drug"]:
         out.append(f"  Spending: {money(x['spend'])}. Last quarter: {money(x['spend_last_quarter'])}. A year ago: {money(x['spend_last_year'])}")
     if x["decided_by"] == "person":
-        out.append(f"  You decided before: {x['verdict']}, {ALL_CAUSES[x['cause']]}")
+        out.append(f"  {x['by'] or 'You'} decided before: {x['verdict']}, {ALL_CAUSES[x['cause']]}")
     out += [f"  Flagged: {f}" for f in x["flags"]]
     verdict, cause = x["rule"]
     out.append(f"  The simple rules say: {verdict}, {ALL_CAUSES.get(cause, cause)}")
@@ -128,6 +131,35 @@ def save(data_dir: Path, x: dict, verdict: str, cause: str, other: str | None) -
             {"state": FOCUS_STATE, "drug": x["drug"], "quarter": x["quarter"], "mark": x["fingerprint"], "verdict": verdict, "cause": cause,
              "other": other, "official": kept.get("official") or False, "evidence": kept.get("evidence") or "[]", "notices": kept.get("notices") or "[]",
              "explanation": kept.get("explanation"), "agent_verdict": a.get("agent_verdict"), "agent_cause": a.get("agent_cause"), "run": a.get("run_id")})
+
+
+def on_behalf(data_dir: Path, by: str, decisions: list[dict]) -> None:
+    """Save decisions that someone else made because the owner asked them to. They count like a person's, so the owner can
+    still change them, but they name who made them and are never passed on as "a person approved it".
+
+    Each one has a drug, quarter, verdict, cause, other_drug, explanation and evidence. Every figure is looked up first."""
+    with duckdb.connect(str(data_dir / "audit.duckdb"), read_only=True) as con:
+        waits = {(x["drug"], x["quarter"]): x for d in {d["drug"] for d in decisions} for x in waiting(con, "", d)}
+    data = open_data(data_dir / "audit.duckdb")
+    for d in decisions:
+        # The whole drug as one case, so that every quarter's tables can be cited
+        numbers = [{"drug": d["drug"], "quarter": q} for q in sorted({o["quarter"] for o in decisions if o["drug"] == d["drug"]})]
+        case = packet.build(data, "case", numbers)
+        number = next(n.id for n in case.numbers if n.quarter == d["quarter"])
+        if problems := evidence_problems(data, case, d | {"number": number}):
+            raise ValueError(f"{d['drug']}, {d['quarter']}: " + "; ".join(problems))
+        d["evidence"] = [e | {"table": case.tables[e["table"]].title} for e in d["evidence"]]
+        assert d["cause"] in CAUSES[d["verdict"]] and (d["drug"], d["quarter"]) in waits
+    with connect(data_dir) as con:
+        for d in decisions:
+            x = waits[d["drug"], d["quarter"]]
+            a = x["agent"] or {}
+            con.execute("""insert into ops.decisions by name select 'person' as decided_by, ? as model, ? as state, ? as drug, ? as quarter,
+                    ? as fingerprint, ? as verdict, ? as cause, ? as other_drug, false as official, ? as evidence, '[]' as notices, ? as explanation,
+                    ? as agent_verdict, ? as agent_cause, ? as run_id""",
+                [by, FOCUS_STATE, d["drug"], d["quarter"], x["fingerprint"], d["verdict"], d["cause"], d.get("other_drug"),
+                 json.dumps(d["evidence"]), d["explanation"], a.get("agent_verdict"), a.get("agent_cause"), a.get("run_id")])
+    run_dbt(data_dir, "number_status+")
 
 
 def settle(data_dir: Path, x: dict, tables, drugs: set[str], read) -> str | None:
