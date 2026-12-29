@@ -187,6 +187,9 @@ def test_charts_come_first_then_stories_then_problems(made, monkeypatch, tmp_pat
     assert "Zepbound: price by quarter" in dom and 'href="https://example.org/a"' in dom and 'href="#attention"' in dom
     dom, errors = drawn(report.page(page | {"dashboard": None, "insight": None, "no_charts": "the audit didn't finish"}), tmp_path)
     assert not errors and heads(dom) == ["What needs attention"] and "the audit didn" in dom
+    stopped = {k: page[k] for k in ("state", "made", "planted")} | {"failed": "the 2026 spending file: 5 rows", "last_good": "2026-12-28_2026-Q1.html"}
+    dom, errors = drawn(report.page(stopped), tmp_path)
+    assert not errors and "the 2026 spending file: 5 rows" in dom and 'href="2026-12-28_2026-Q1.html"' in dom and not heads(dom)
 
 
 def test_a_quarter_held_as_a_whole_is_checked_like_the_rest(cms):  # noqa: F811

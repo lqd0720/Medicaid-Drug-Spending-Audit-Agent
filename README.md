@@ -377,7 +377,7 @@ Shown below the dashboard, under "What it means". Three short stories, each abou
 
 At least one story is about a large change with a reviewed cause, and one about a large change nobody has explained. Fewer than three is fine if the numbers don't support three.
 
-**The agent never types a number.** It points to a table cell. Code looks the cell up, writes it in with its unit and direction, and refuses a sentence that says "rose" about a fall.
+**The agent may not type a figure.** It points to a table cell. Code looks the cell up, writes it in with its unit and direction, and refuses a sentence that says "rose" about a fall.
 
 **Code decides how sure a cause may sound:**
 
@@ -400,6 +400,11 @@ A story with several drugs gets the label of its least certain one.
 | Another drug's gain suggests that patients switched | Both drugs had grown, so neither explains the other | Only an instruction |
 
 Code can also be too strict. It dropped a sound story about Jardiance on December 28, 2026, for the words "not a change in Illinois alone", though the sentence before gave the count of 51 states. The rule now allows that, and the same answer was checked again without asking the model.
+
+**Known gaps in these checks:**
+- Small counts written as words get through, such as "two product codes" in the Vraylar story. That one was checked by hand and is right.
+- A title may sound surer than its label. Humira's says patients moved to Simlandi, while the cause is only "likely".
+- A saved web claim can still guess at an effect in words the check doesn't know. One about Eliquis does; no story uses it.
 
 So read the stories as leads to check, as the page says.
 
