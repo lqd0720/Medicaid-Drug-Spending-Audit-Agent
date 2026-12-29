@@ -155,6 +155,7 @@ The audit takes the newest quarter that isn't held as a whole, any later quarter
 **Human review:** `agent.human` shows one number at a time, the newest quarter first and the largest amounts first. Each comes with why it was flagged, what the simple rules say, and the agent's answer with its figures. You approve it, call it an error or skip it, and you can open the full evidence tables.
 - It says when 90% is approved. You can stop there: what you skip stays held and out of the insights.
 - Each decision is saved at once and beats the agent's. It expires if CMS changes the number.
+- It warns you when the agent's reason for approving fails a code check, and then doesn't offer that reason as the default.
 - If you agree with the agent, its evidence is passed on. If you choose another cause, it isn't, because those figures supported a different answer.
 - `--drug Humira` opens every flagged number of one drug, also to overrule the agent or change your mind.
 - A whole quarter can be called an error, but not approved.
@@ -437,10 +438,10 @@ The 92 real held numbers, reviewed on 2026-12-28 for $0.44:
 | Haiku and the simple rules name different causes, and the 5 second looks were used up | 9 |
 | Over $5 million | 7 |
 
-- **The test cases didn't predict this.** Code turned down no other approvals there, because the cases were larger and clearer than most real ones. Most of the numbers waiting are small.
+- **The test cases didn't predict this.** There, code turned down no approval except those over $5 million. The real cases are mostly smaller and messier, which is probably why.
 - **Few of them matter for the report.** Q1 2026 is 89.3% approved, and either of the two largest, Jardiance or Eliquis, would take it past 90%.
-- **The agent isn't consistent when one problem spans several quarters.** Stelara has had about 3 units per prescription in most quarters, against 1 elsewhere, and got three different verdicts, because each quarter is its own case.
-- **It can read too much into a date.** It took March 2025, the date of the oldest saved drug list, for a change in coverage of Humira and Vraylar. Code caught it, and both wait for a person.
+- **At least two of the 15 "errors" are false alarms.** Stelara shows about 3 units per prescription, against 1 in the typical state, because Illinois uses more of a drug code that is counted in small units. Other states report about 70 units per prescription for that code too. The agent couldn't see that, and gave five quarters of the same pattern three different verdicts, because each quarter is its own case. The numbers stay held until a person approves them.
+- **It can read too much into a date.** It took March 2025, the date of the oldest saved drug list, for a change in coverage of Humira and Vraylar. Both were held because they are over $5 million, which hid the weak reason. The review command now checks the reason again and warns about it.
 
 **Insight checks:** every figure is correct, the cited source supports the claim, the story adds something the charts don't show, and the recommendation follows from the evidence.
 

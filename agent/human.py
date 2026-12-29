@@ -20,6 +20,7 @@ from pipeline.run import run_dbt
 
 from . import packet, rules, settings
 from .causes import ALL_CAUSES, CAUSES
+from .checks import cause_problem
 from .data import open_data
 from .run import newest_quarter, whole_quarters
 
@@ -57,6 +58,15 @@ def waiting(con, quarter: str, drug: str | None = None) -> list[dict]:
     return out
 
 
+def doubt(data, x: dict) -> str | None:
+    """Why the agent's reason for approving this doesn't hold, checked again now, or None."""
+    a = x["agent"]
+    if not x["drug"] or a is None or a["agent_verdict"] != "approve":
+        return None
+    return cause_problem(data, packet.Number("n1", x["drug"], x["quarter"]),
+                         {"verdict": "approve", "cause": a["agent_cause"], "other_drug": a["other_drug"] or "", "notices": json.loads(a["notices"])})
+
+
 def card(x: dict) -> str:
     """One number, as a person reads it."""
     out = [f"{x['drug'] or 'Every drug'}, {x['quarter']}"]
@@ -71,6 +81,8 @@ def card(x: dict) -> str:
     if a is None:
         return "\n".join([*out, "  The agent hasn't reviewed it"])
     out.append(f"  It came to you because: {a['to_person']}" if a["to_person"] else "  The agent was sure of its answer")
+    if x.get("doubt") and x["doubt"] != a["to_person"]:
+        out.append(f"  Careful, the agent's reason doesn't hold: {x['doubt']}")
     if a["agent_verdict"] is None:
         return "\n".join([*out, "  The agent gave no usable answer"])
     other = f" ({a['other_drug']})" if a["other_drug"] else ""
@@ -132,7 +144,8 @@ def settle(data_dir: Path, x: dict, tables, drugs: set[str], read) -> str | None
         elif said == "e" or (said == "a" and x["drug"]):
             verdict = "approve" if said == "a" else "data error"
             a = x["agent"] or {}
-            cause = ask_cause(read, verdict, a.get("agent_cause") if a.get("agent_verdict") == verdict else None)
+            # A reason that failed the checks can still be chosen, but not by pressing Enter
+            cause = ask_cause(read, verdict, a.get("agent_cause") if a.get("agent_verdict") == verdict and not x["doubt"] else None)
             other = ask_other(read, drugs, a.get("other_drug") if a.get("agent_cause") == cause else None) if cause in NEEDS_OTHER else None
             save(data_dir, x, verdict, cause, other)
             return verdict
@@ -167,6 +180,7 @@ def run(data_dir: Path, drug: str | None = None, only_list: bool = False, read=i
     reached, saved = approved >= need, 0
     try:
         for i, x in enumerate(cases, 1):
+            x["doubt"] = doubt(data, x)
             print(f"{i} of {len(cases)}. {card(x)}")
             verdict = settle(data_dir, x, tables, drugs, read)
             saved += verdict is not None

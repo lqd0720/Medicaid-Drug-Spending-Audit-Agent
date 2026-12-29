@@ -105,7 +105,16 @@ def official(con, number: Number, finding: dict) -> bool:
 
 
 def approval_problem(con, number: Number, finding: dict) -> str | None:
-    """Why this approval can't stand, or None. Each rule follows from what the cause means."""
+    """Why the agent can't approve this, or None. A reason that doesn't hold comes before the size of the number."""
+    if problem := cause_problem(con, number, finding):
+        return problem
+    if facts(con, number.drug, number.quarter)["spend"] > HUMAN_OVER:
+        return f"over ${HUMAN_OVER / 1e6:.0f} million, so a person approves it"
+    return None
+
+
+def cause_problem(con, number: Number, finding: dict) -> str | None:
+    """Why the reason for an approval doesn't hold, or None. Each rule follows from what the cause means."""
     if number.drug is None:
         return "the agent can't release a whole quarter"
     drug, q, cause = number.drug, number.quarter, finding["cause"]
@@ -199,8 +208,6 @@ def approval_problem(con, number: Number, finding: dict) -> str | None:
         if not (earlier and spend_before is not None and abs(spend / earlier - 1) <= 0.25
                 and min(abs(spend_before / earlier - 1), abs(spend_before / spend - 1)) > 0.3):
             return "this quarter doesn't match the one before last"
-    if spend > HUMAN_OVER:  # last, so that a person is told first if the cause doesn't hold
-        return f"over ${HUMAN_OVER / 1e6:.0f} million, so a person approves it"
     return None
 
 

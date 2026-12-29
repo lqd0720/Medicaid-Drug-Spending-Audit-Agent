@@ -4,7 +4,7 @@ import json
 import duckdb
 import pytest
 from test_flags import OZEMPIC, pick, scale
-from test_handoff import LAST, cms, made, model, person, status  # noqa: F401
+from test_handoff import LAST, cms, made, model, person, says, status  # noqa: F401
 
 from agent import handoff, human, settings
 from agent import run as audit
@@ -123,3 +123,15 @@ def test_a_whole_quarter_cannot_be_approved(cms):  # noqa: F811
         assert (x["verdict"], x["cause"], x["decided_by"]) == ("data error", "incomplete_state", "person")
         assert con.execute("select count(*) from number_status where state = 'IL' and quarter = ? and status = 'approved'", [LAST]).fetchone() == (0,)
         assert human.waiting(con, "2026-Q1", "Zepbound") == [c for c in human.waiting(con, "2026-Q1", "Zepbound") if c["quarter"] != LAST]
+
+
+def test_a_reason_that_does_not_hold_is_never_the_default(cms, model, capsys):  # noqa: F811
+    model.decide = staticmethod(lambda prompt: {**says(prompt), "verdict": "approve", "cause": "price_change", "notices": []} if "Wegovy" in prompt.split("\n")[1] else says(prompt))
+    assert audit.run(cms.dir, 1.0) == 0
+    with connect(cms.dir) as con:  # saved with another reason, as in the first audit
+        con.execute("update ops.decisions set to_person = 'over $5 million, so a person approves it' where drug = 'Wegovy'")
+    human.run(cms.dir, "Wegovy", read=types("a", ""))  # Enter picks nothing here
+    assert "the agent's reason doesn't hold: the price hardly moved" in capsys.readouterr().out
+    assert status(cms, "Wegovy", "2026-Q1") == ("held", "needs a person", "agent")
+    human.run(cms.dir, "Wegovy", read=types("a", "", "5"))
+    assert latest(cms, "Wegovy")["cause"] == "use_change" and latest(cms, "Wegovy")["evidence"] == "[]"
