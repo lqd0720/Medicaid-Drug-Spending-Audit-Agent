@@ -19,8 +19,9 @@ from agent import handoff, settings
 from agent import run as audit
 from agent.checks import EXPLAINS
 from agent.data import open_data
-from evaluation import build, plant
+from evaluation import build, plant, reveal
 from evaluation.build import copy_data
+from evaluation.cases import Case, Number
 from pipeline import documents
 from pipeline.load import connect
 from pipeline.run import run, run_dbt
@@ -346,3 +347,23 @@ def test_a_halved_price_reads_as_half(made):
     with duckdb.connect(str(made.dir / "audit.duckdb"), read_only=True) as con:
         mine, typical = con.execute("select price_change_pct, peer_price_change_pct from metrics_state_drug_quarter where state = 'IL' and drug = 'Zepbound' and quarter = '2025-Q3'").fetchone()
     assert (mine, typical) == (pytest.approx(-0.5, abs=0.02), pytest.approx(-0.5, abs=0.02))
+
+
+def test_the_answer_key_is_compared_with_new_answers_only(cms, model):
+    def key(cause):
+        return [Case("An error", "planted", "easy", "-", "a", (Number("Ozempic", LAST, "data error", (cause,)),), "")]
+
+    root = cms.dir.parent / f"{cms.dir.name}-demo"
+    root.mkdir()
+    (root / "a").symlink_to(cms.dir)
+    with connect(cms.dir) as con:
+        con.execute("create or replace table ops.planted as select now() as planted_at")
+    r, = reveal.compare(root, key("wrong_price"))
+    assert r["agent"] is None and not r["right"] and r["held"]  # not reviewed yet
+    assert audit.run(cms.dir, 1.0) == 0
+    r, = reveal.compare(root, key("wrong_price"))
+    assert r["agent"] == ("data error", "wrong_price") and r["right"] and r["held"] and r["rules"][0] == "data error"
+    assert not reveal.compare(root, key("duplicate_rows"))[0]["right"]  # the right verdict for the wrong reason
+    with connect(cms.dir) as con:
+        con.execute("create or replace table ops.planted as select now() as planted_at")
+    assert reveal.compare(root, key("wrong_price"))[0]["agent"] is None  # an answer from before the error was planted doesn't count

@@ -4,7 +4,7 @@ Two agents that audit and explain Medicaid drug spending data. The first works o
 
 It covers every drug Illinois Medicaid pays for. No drug is singled out: each report leads with whatever moved most that quarter.
 
-> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. Both agents are written and run on the real data. The audit agent has its final score: on 14 cases it had never seen, it released no wrong numbers, against 2 for the simple SQL rules ([results](#final-score)). It has also reviewed the real held numbers: 93.9% of Q1 2026 spending is approved, and 65 cases wait for a person ([first audit](#first-audit)). The insight agent then writes three short stories from the approved numbers. It can cite the web for what happened outside the data. Every run makes a [report page](#what-it-delivers) with the dashboard, the stories and a list of what needs attention; here is [a sample](#sample-page). What is left is in [Phases](#phases).
+> **Status:** finished on December 28, 2026. The pipeline, metrics, SQL checks, document library and test cases are built. Both agents are written and run on the real data. The audit agent has its final score: on 14 cases it had never seen, it released no wrong numbers, against 2 for the simple SQL rules ([results](#final-score)). It has also reviewed the real held numbers: 93.9% of Q1 2026 spending is approved, and 65 cases wait for a person ([first audit](#first-audit)). The insight agent then writes three short stories from the approved numbers. It can cite the web for what happened outside the data. Every run makes a [report page](#what-it-delivers) with the dashboard, the stories and a list of what needs attention; here is [a sample](#sample-page). In a last [demo](#demo), it found all four planted errors, each with the right cause.
 
 ## Why
 
@@ -40,7 +40,7 @@ flowchart TD
 3. **Metrics:** build the metrics in dbt.
 4. **SQL checks:** flag odd numbers. Flagged numbers are held immediately. See [Checks](#checks).
 5. **Collect documents:** code checks official sites for new notices, saves the relevant ones and matches them to the flags. See [Document library](#document-library).
-6. **Audit agent:** starts only when the pipeline has completed, and reviews Illinois only, to keep costs low. On the dashboard, the typical state counts every number other states reported, because nobody reviews theirs. Code gathers the basic evidence. All the held quarters of one drug are one case, because they often have one story. When a whole state is held for one reason, that is one case, not hundreds. The agent investigates each case with SQL first, then the document library, and searches online only as a last resort. Every flagged number gets its own result: real change (approved), data error or unclear.
+6. **Audit agent:** starts only when the pipeline has completed, and reviews Illinois only, to keep costs low. On the dashboard, the typical state counts every number other states reported, because nobody reviews theirs. Code gathers the basic evidence. All the held quarters of one drug are one case, because they often have one story. When a whole state is held for one reason, that is one case, not hundreds. The agent investigates each case with SQL first, then the document library. It never goes online. Every flagged number gets its own result: real change (approved), data error or unclear.
 7. **Handoff:** code passes on what the audit agent found. See [Handoff](#handoff-from-the-audit-agent-to-the-insight-agent).
 8. **Insight agent:** starts only then. It first looks online for events that may explain the biggest changes, then tells the story behind the approved numbers, cites its sources and recommends next steps. It doesn't check the numbers again.
 
@@ -115,8 +115,7 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 - It looks for a cause in this order:
   1. **The data**, including the drug's status on the state's drug list. If the numbers show an error, it stops there.
   2. **Saved notices** in the document library, which cost nothing to search.
-  3. **Online search** (planned), allowed by code only if the case would otherwise be unclear and the missing piece is a policy or event. Official sites only, at most two searches per case. Pages it uses are saved to the library and reused.
-- A web page can't get a number approved by itself. The data has to agree.
+- It doesn't search the web. That was planned as a last resort and dropped: it met its goals without it, and the insight agent's web search never affects what is approved.
 - Each case and each run has a spending limit. Before every call, code sets aside the most that call could cost, so a run can't pass its limit. A call that doesn't fit beside the ones still running waits for them.
 
 **How one case works** (`agent/investigate.py`)
@@ -247,7 +246,7 @@ The drug lists are kept as data, not as documents: they answer "is this drug pre
 
 Only `.gov` sites are used, one page per second, following each site's `robots.txt`. A site that refuses scripts is not worked around. Each run reports how many held Illinois numbers have a matching notice, and which pages failed.
 
-If the library has nothing, the audit agent may run a limited online search (planned for phase 4; see [the rules](#the-parts)). If that finds nothing either, the case goes to a person.
+If neither the data nor the library settles a case, it goes to a person.
 
 ### Limits
 
@@ -434,7 +433,7 @@ The cases and their answers are in `evaluation/cases.py`. Each answer was checke
 ```bash
 .venv/bin/python -m evaluation.build          # make the test copies, about 20 seconds
 .venv/bin/python -m evaluation.score          # score the simple SQL rules
-.venv/bin/python -m evaluation.build --demo   # a copy with 4 errors in Q1 2026, for a live demo
+.venv/bin/python -m evaluation.build --demo   # a copy with 4 errors in Q1 2026, for the demo
 ```
 
 The test copies start without any decisions, so nothing answers a test in advance. The demo copy keeps the ones made on the real data, so the agent reviews only the planted errors and Q2 2026. A decision expires when its number changes, so none can cover a planted error. The build stops if one does, or if less than 90% of the quarter is approved.
@@ -558,7 +557,7 @@ The agent then reviewed the 18 affected cases again, for $0.05:
 **Insight checks:** every figure is correct, the cause isn't overstated, the story adds something the charts don't show, and the recommendation follows from the evidence. Code checks the first two on every page. The last two need a reader, and nobody has scored them yet.
 
 - **Broken on purpose:** the tests give code about 20 kinds of bad story, such as a typed number, a wrong direction or a held drug. All are refused.
-- **Planted errors stay out.** On the demo copy, the SQL checks held all four drugs with planted errors, none of their values reached the agent, and no story named them. (Whether the audit agent would release one is what the [final score](#final-score) measures.) That test used an earlier demo copy, which was 87.1% approved, so the 90% rule was lowered for it. The errors now sit in four smaller drugs, and the copy is 92.4% approved before the audit, enough for stories under the normal rule. The new copy hasn't been through a paid run yet.
+- **Planted errors stay out.** On the demo copy, the SQL checks held all four drugs with planted errors, none of their values reached the agent, and no story named them. (Whether the audit agent would release one is what the [final score](#final-score) measures.) That test used an earlier demo copy, which was 87.1% approved, so the 90% rule was lowered for it. The errors now sit in four smaller drugs, and the copy is 92.4% approved before the audit, enough for stories under the normal rule. That copy went through the final [demo](#demo) with the same result.
 
 **Which stories are best?** Whether a story is worth reading can't be checked by code, so on December 28, 2026, the owner read three versions of the same page without knowing which was which, and **chose Haiku with web search**:
 
@@ -599,12 +598,37 @@ All three got the same tables, instructions and checks, and each ran once.
 
 **Known gap in the checks:** they can miss part of one drug's data going missing. Simulated on 1,484 unflagged Illinois numbers with at least $600,000 the quarter before, a 40% loss is caught 81% of the time and a 30% loss 28%. Losses under $250,000 are never caught. A loss also passes if every row is still there and other states really fell that quarter.
 
+### Demo
+
+One run of the whole system on December 28, 2026, on a copy of the data with four errors planted in Q1 2026. It was run once, and this is its first result.
+
+| Planted error | Drug | The agent's answer | The simple SQL rules |
+|---|---|---|---|
+| Spending 10 times too high | Trintellix | Spending is wrong for the quantity. **Right** | Right |
+| Every row in the file twice | Trelegy Ellipta | Rows are counted twice. **Right** | Impossible values: the right check, a less exact cause |
+| Managed care rows missing | Ajovy | Part of the drug's data is missing. **Right** | Right |
+| The largest row missing during a real nationwide price cut | Linzess | Part of the drug's data is missing. **Right** | Right |
+
+- **Nothing planted got through.** All four stayed held, and no story named any of them. The page carries its warning.
+- **The real problem was in there too.** The agent called Q2 2026 unclear, as in its last review of the real data. It stays held.
+- **It cost 3 cents:** 1.3 for the audit and 1.4 for three stories. Sonnet wasn't needed, and the web searches were already saved.
+- **This shows that the system works from end to end, not that the agent beats the rules.** The SQL checks held all four errors before the agent saw them, and the rules did nearly as well here. The [final score](#final-score) is the comparison, because it also has cases where the rules go wrong.
+
+```bash
+.venv/bin/python -m evaluation.build --demo                  # make the copy. Free, about 20 seconds
+.venv/bin/python -m agent.run --data-dir data/demo/a --limit 0.50   # review it and make the page. Paid, about two minutes
+open data/demo/a/reports/latest.html                         # the page, with its warning
+.venv/bin/python -m evaluation.reveal                        # the answer key beside the answers. Free
+```
+
+To show the demo again for free, open the saved page and run the last line. Building the copy again removes the agent's answers.
+
 ## Phases
 
 - [x] **1. Pipeline:** load the CMS files, build the metrics and flag odd numbers
 - [x] **2. Document library:** save, check, match and search official notices; add enrollment and the state's drug lists. Fully automatic
 - [x] **3. Test cases and scoring:** the 28 cases, the demo copy with planted errors, the answer key and the scoring script. The simple rules are scored
-- [ ] **4. Audit agent**
+- [x] **4. Audit agent**
   - [x] The Haiku agent, its code checks and spending limits, tested offline
   - [x] First try with the real model
   - [x] Save its decisions, release approved numbers, and pass causes and evidence to the insight agent
@@ -614,10 +638,9 @@ All three got the same tables, instructions and checks, and each ran once.
   - [x] The human review command
   - [x] The first audit of the real held numbers
   - [x] The largest ones are settled
-  - [ ] Limited online search
 - [x] **5. Insight agent and HTML page**
   - [x] The page, with the error report and dashboard, and the script that makes a new one after every run
   - [x] The insight agent: three short stories per page, on Haiku. It points to figures, and code fills them in
   - [x] A final round that compares three versions on the same data: Haiku, Haiku with full web search, and Sonnet without it. Web search was chosen
   - [x] Charts for each story, and the final order of the page
-- [ ] **6. Demo:** plant errors, run everything on the latest quarter and reveal the answer key
+- [x] **6. Demo:** plant errors, run everything on the latest quarter and reveal the answer key. See [Demo](#demo)
