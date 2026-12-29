@@ -18,8 +18,11 @@ SECOND = Model("claude-sonnet-5-6", "medium", 4, 0.25, (2.00, 2.50, 0.10, 10.00)
 # Writes the stories: one call and at most one correction. It weighs every table at once: a first reply is about 15,000 tokens
 WRITER = Model("claude-haiku-5-5", "medium", 3, 0.05, (0.10, 0.125, 0.01, 0.50), 32_000)
 
-# For the comparison in evaluation/compare.py only: looks up one drug on the web, and writes the stories in Haiku's place
+# Looks up one drug on the web, before the stories are written
 RESEARCHER = Model("claude-haiku-5-5", "medium", 8, 0.06, (0.10, 0.125, 0.01, 0.50), 6_000)
+RESEARCH_LIMIT = 0.30    # dollars for all the drugs together. One takes about 2.6 cents, most of it for its two searches
+STORIES_LIMIT = 0.40     # dollars for one set of stories with its research
+# For the comparison in evaluation/compare.py only: writes the stories in Haiku's place
 OTHER_WRITER = Model("claude-sonnet-5-6", "medium", 3, 0.72, (2.00, 2.50, 0.10, 10.00), 24_000)
 
 MAX_SECOND = 5           # cases per run that get a second look. The other disputed ones go to a person

@@ -40,6 +40,7 @@ def copy_data(source: Path, target: Path, decisions: bool = False) -> None:
     with connect(target) as con:
         if not decisions:  # what was decided on the real data must not answer the test
             con.execute("delete from ops.decisions")
+            con.execute("delete from ops.lookups")
         con.execute("delete from ops.audits")
         con.execute("delete from ops.stories")
 

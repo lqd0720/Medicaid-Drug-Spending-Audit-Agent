@@ -18,16 +18,19 @@ from pathlib import Path
 
 import duckdb
 
-from agent import insight, settings
+from agent import handoff, insight, settings
 from agent.causes import ALL_CAUSES
 from agent.checks import same
 from agent.data import BadQuery, open_data, query
+from agent.figures import write
+from agent.packet import shift
 from agent.run import newest_quarter, whole_quarters
 from pipeline.config import FOCUS_STATE, ROOT
 
 HERE = Path(__file__).parent
 STATE_NAME = "Illinois"
 TYPES, MOVERS, IN_REVIEW, COMPARED = 10, 6, 6, 10  # rows in each chart
+CHARTS = 2  # drugs charted beside one story
 HIGH, MEDIUM = 0.005, 0.001  # severity: dollars in question as a share of the quarter's spending
 
 NEXT_STEP = {
@@ -210,6 +213,32 @@ def dashboard(con, quarter: str) -> dict:
     }
 
 
+def signed(index: float | None) -> str | None:
+    """An index as the change from 100, rounded the way a story writes it: 56.5 is -44%."""
+    if index is None:
+        return None
+    change = round(index - 100, 1)
+    return ("+" if change > 0 else "-" if change < 0 else "") + write(change, "percent")
+
+
+def story_charts(con, quarter: str, stories: list[dict]) -> None:
+    """Give each story a chart of its drugs. Code picks what to show: price if that moved more over the year, otherwise prescriptions."""
+    both = "select drug from number_status where state = ? and quarter in (?, ?) and status = 'approved' and spend > 0 group by drug having count(*) = 2"
+    settled = {d for d, in con.execute(both, [FOCUS_STATE, quarter, shift(quarter, -4)]).fetchall()}
+    drugs = sorted({d for s in stories for d in s["drugs"]} & settled)
+    found = {d: [] for d in drugs}
+    for r in handoff.every_quarter(con, quarter, drugs) if drugs else []:
+        found[r["drug"]].append(r)
+    for s in stories:
+        s["charts"] = []
+        for d in [d for d in s["drugs"] if d in found][:CHARTS]:
+            last, far = found[d][-1], lambda v: -1 if v is None else abs(v - 100)
+            what = "price" if far(last["price"]) > far(last["used"]) else "used"
+            if last[what] is not None:
+                s["charts"].append({"drug": d, "what": what, "base": shift(quarter, -4), "mine_text": signed(last[what]), "typical_text": signed(last[f"typical_{what}"]), "quarters": [
+                    {"quarter": r["quarter"], "is_held": r["is_held"], "prescriptions": r["prescriptions"], "mine": r[what], "typical": r[f"typical_{what}"]} for r in found[d]]})
+
+
 def page_data(data_dir: Path) -> dict:
     with duckdb.connect(str(data_dir / "audit.duckdb"), read_only=True) as con:
         planted = bool(con.execute("select count(*) from duckdb_tables() where schema_name = 'ops' and table_name = 'planted'").fetchone()[0])
@@ -231,6 +260,7 @@ def page_data(data_dir: Path) -> dict:
             None if enough else f"no quarter has {settings.MIN_APPROVED:.0%} of its spending approved. {name(audited)} has {shares[audited]:.1%}"
         older, = con.execute("select count(*) from number_status where state = ? and quarter < ? and held_because = 'not reviewed'", [FOCUS_STATE, audited]).fetchone()
         stories = {"written": None, "stories": [], "outdated": 0} if no_charts else insight.for_page(data_dir / "audit.duckdb", shown)
+        story_charts(con, shown, stories["stories"])
         return {
             "state": STATE_NAME, "quarter": shown, "audited": audited, "audited_share": shares[audited], "min_approved": settings.MIN_APPROVED,
             "made": made, "data_from": last[0]["finished_at"], "planted": planted, "failed": None, "no_charts": no_charts, "file_notes": file_notes(con),

@@ -292,7 +292,7 @@ function attention() {
   const unread = waiting.filter((f) => f.unreviewed).length;
   const files = data.file_notes.filter((n) => n.ours), elsewhere = data.file_notes.filter((n) => !n.ours);
   const note = (n) => `${n.about}${n.quarter ? ", " + name(n.quarter) : ""}: ${n.detail}`;
-  return [el("h2", {}, "What needs attention"),
+  return [el("h2", { id: "attention" }, "What needs attention"),
     el("p", { class: "lead" }, `The checks and the audit agent hold back ${count(now.length, "number", "numbers")} that may be wrong, worth ${money(now.reduce((a, f) => a + (f.spend || 0), 0))} of ${name(data.audited)} spending`
       + (older ? `, and ${count(older, "older one", "older ones")} the agent looked into. ` : ". ")
       + "Amounts show the dollars in question, largest first." + (data.older_unreviewed ? ` ${count(data.older_unreviewed, "older flagged number has", "older flagged numbers have")} not been reviewed.` : "")),
@@ -313,22 +313,60 @@ function attention() {
 // The insight agent's words. Code filled in every figure and set how sure each cause may sound.
 const LABELS = { confirmed: ["Confirmed cause", "An official source backs it."], likely: ["Likely cause", "The figures support it, but no official source confirms it."],
   possible: ["Possible cause", "No reviewed cause explains this."] };
+const month = (when) => new Date(when.slice(0, 7) + "-15T12:00").toLocaleDateString("en-US", { year: "numeric", month: "short" });
+// One drug, Illinois against the typical state. Always the same form; code picked price or prescriptions
+function drugChart(c, web) {
+  const all = c.quarters, use = c.what === "used", high = Math.max(...all.flatMap((q) => [q.mine, q.typical]).filter((v) => v !== null));
+  const events = web.map((w, i) => ({ n: i + 1, when: w.when, drug: w.drug })).filter((w) => w.drug === c.drug);
+  const draw = (width) => {
+    const height = 190, left = 30, top = 18, base = height - 36, right = 46, marksY = ticks(0, high, 3), end = all.length - 1;
+    const gap = (width - left - right) / end, x = (i) => left + i * gap, y = (v) => base - (v / marksY.at(-1)) * (base - top);
+    const line = (field, c) => svg("path", { fill: "none", stroke: color(c), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round",
+      d: all.map((q, i) => (q[field] === null ? "" : `${i && all[i - 1][field] !== null ? "L" : "M"}${x(i)} ${y(q[field])}`)).join("") });
+    // Every point has a dot, so one that stands alone beside a held quarter is seen too
+    const dots = (field, c) => all.map((q, i) => q[field] !== null && svg("circle", { cx: x(i), cy: y(q[field]), r: i === end ? 4 : 2.5, fill: color(c), stroke: color("surface"), "stroke-width": i === end ? 2 : 0 }));
+    // A quarter's point stands for its middle month
+    const at = (when) => { const [Y, M] = when.split("-").map(Number), [y0, q0] = [Number(all[0].quarter.slice(0, 4)), Number(all[0].quarter.slice(-1))]; return ((Y - y0) * 12 + M - (3 * q0 - 1)) / 3; };
+    const last = all[end], apart = last.typical === null || Math.abs(y(last.mine) - y(last.typical)) >= 14;
+    return svg("svg", { width, height },
+      marksY.map((v) => [across(left, width - right + 6, y(v), v ? "grid" : "axis"), label(left - 6, y(v) + 4, String(v), { "text-anchor": "end" })]),
+      all.map((q, i) => [(width > 300 || i % 2 === 0) && label(x(i), base + 16, q.quarter.slice(-2), { "text-anchor": "middle" }), (i === 0 || q.quarter.endsWith("Q1")) && label(x(i), base + 31, q.quarter.slice(0, 4), { "text-anchor": "middle" }),
+        q.is_held && [svg("rect", { x: x(i) - gap / 2, y: top, width: gap, height: base - top, fill: color("wash") }), label(x(i), base - 6, "held", { "text-anchor": "middle" })]]),
+      events.filter((w) => at(w.when) >= 0 && at(w.when) <= end).map((w, i) => [svg("line", { x1: x(at(w.when)), x2: x(at(w.when)), y1: top, y2: base, stroke: color("ink-2"), "stroke-width": 1, "stroke-dasharray": "3 3" }),
+        label(x(at(w.when)), top - 6, events.filter((v) => v.when.slice(0, 7) === w.when.slice(0, 7)).map((v) => `[${v.n}]`).join(""), { "text-anchor": "middle", class: "strong" })]),
+      line("typical", "aqua"), dots("typical", "aqua"), line("mine", "blue"), dots("mine", "blue"),
+      label(x(end) + 8, y(last.mine) + 4, minus(c.mine_text), { class: "strong" }), apart && last.typical !== null && label(x(end) + 8, y(last.typical) + 4, minus(c.typical_text)),
+      all.map((q, i) => {
+        const g = svg("g", { class: "mark" }, svg("rect", { class: "hit", x: x(i) - gap / 2, y: top, width: gap, height: base - top + 34, rx: 4 }));
+        return hover(g, name(q.quarter), [q.is_held ? ["gray", "held", `${data.state}, in review`] : q.mine === null ? ["gray", "not shown", `${data.state}, hidden by CMS`]
+          : ["blue", q.mine.toFixed(0), data.state + (use ? ` (${count(q.prescriptions, "prescription", "prescriptions")})` : "")], q.typical !== null && ["aqua", q.typical.toFixed(0), "Typical state"]].filter(Boolean));
+      }));
+  };
+  const number = (v) => (v === null ? "" : v.toFixed(1));
+  return el("div", { class: "drug" }, el("h4", {}, `${c.drug}: ${use ? "prescriptions" : "price"} by quarter`), el("p", { class: "note" }, `${name(c.base)} is set to 100. ` + (use ? "" : "The price compares the same products. ") + (events.length ? "A dashed line marks when a numbered source says something changed." : "")),
+    plot(draw), more("Show as a table", table(["Quarter", ...(use ? ["Prescriptions"] : []), data.state, "Typical state"],
+      all.map((q) => [name(q.quarter), ...(use ? [q.is_held ? "held" : q.prescriptions === null ? "not shown" : q.prescriptions.toLocaleString("en-US")] : []), q.is_held ? "held" : number(q.mine), number(q.typical)]))));
+}
 const listed = (names) => new Intl.ListFormat("en", { type: "conjunction" }).format(names);
 function story(s) {
   const [label, note] = LABELS[s.label];
-  return el("article", { class: "card story" }, el("h3", {}, s.title), el("p", {}, s.what_changed),
+  const words = el("div", {}, el("h3", {}, s.title), el("p", {}, s.what_changed),
     el("div", { class: "cause " + s.label }, el("h4", {}, label), el("p", {}, s.why), el("p", { class: "quiet" }, s.causes.length ? `The review found: ${s.causes.join("; ")}. ${note}` : note)),
     el("h4", {}, "Other states"), el("p", {}, s.comparison), el("h4", {}, "Next"), el("p", {}, s.next_step),
+    s.web.length > 0 && [el("h4", {}, "From the web"), el("ol", { class: "web" }, s.web.map((w) => el("li", {}, el("a", { href: /^https?:/.test(w.url) ? w.url : undefined, rel: "noreferrer" }, w.title), ` (${w.site}, about ${month(w.when)}): \u201c${w.quote}\u201d`)))],
     s.in_review.map((r) => el("p", { class: "quiet" }, `Still in review and left out: ${r.drug}, ${listed(r.quarters)}.`)),
     more("Figures and sources", table(["Drug", "Figure", "Where", "When", "Value"], s.figures.map((f) => [f.about, upper(f.what), upper(f.where), f.when || "", f.text])),
       s.sources.length > 0 ? el("ul", {}, s.sources.map((x) => el("li", {}, el("a", { href: /^https?:/.test(x.url) ? x.url : undefined }, x.title), `, ${day(x.published + "T12:00")}`)))
-        : el("p", { class: "quiet" }, "The figures come from the CMS files named below. No official notice was found.")));
+        : el("p", { class: "quiet" }, "The figures come from the CMS files named below." + (s.web.length ? "" : " No outside source was found for this story."))));
+  return el("article", { class: "card story" + (s.charts.length ? " drawn" : "") }, words, s.charts.length > 0 && el("div", { class: "drawings" },
+    el("div", { class: "legend" }, [["blue", data.state], ["aqua", "Typical state"]].map(([c, text]) => el("span", {}, key(c, "line"), text))), s.charts.map((c) => drugChart(c, s.web))));
 }
 function stories() {
   const { written, stories: all, outdated } = data.insight, command = "python -m agent.insight";
   if (!all.length) return el("p", { class: "lead" }, !written ? `No stories have been written about ${name(data.quarter)} yet. Run ${command}.`
     : outdated ? `The stories about ${name(data.quarter)} no longer fit the numbers, so they aren't shown. For new ones, run ${command}.` : `The insight agent found no story about ${name(data.quarter)} that passed the checks.`);
-  return [el("p", { class: "lead" }, "An AI agent wrote these from approved numbers only. Code filled in every figure and set how sure each cause may sound. Read them as leads to check, not as findings."),
+  return [el("p", { class: "lead" }, "An AI agent wrote these from approved numbers. Code filled in every figure, drew the charts and set how sure each cause may sound."
+      + (all.some((s) => s.web.length) ? " A number in brackets is a source from the web: code checked that the quote is on its page, not that it moved the numbers." : "") + " Read them as leads to check, not as findings."),
     el("div", { class: "stories" }, all.map(story)),
     outdated > 0 && el("p", { class: "quiet after" }, `${count(outdated, "more story", "more stories")} no longer fit the numbers and ${outdated === 1 ? "isn't" : "aren't"} shown. For new ones, run ${command}.`)];
 }
@@ -345,17 +383,22 @@ function stopped() {
       el("p", { class: "quiet" }, "Next: Fix the problem or wait for a corrected file, then run the pipeline again.")),
     data.last_good && el("p", { class: "after" }, el("a", { href: data.last_good }, "Open the last report that has numbers")));
 }
+// One line at the top, so that a problem isn't missed below the charts
+function alarm() {
+  const whole = data.whole.map((w) => name(w.quarter)), problems = [whole.length && `All of ${listed(whole)} is held back.`, data.errors.length && `${count(data.errors.length, "number is a likely error", "numbers are likely errors")}.`,
+    data.waiting.length && `${count(data.waiting.length, "number waits", "numbers wait")} for a decision.`].filter(Boolean);
+  return problems.length > 0 && el("p", { class: "alarm" }, problems.join(" ") + " ", el("a", { href: "#attention" }, "See what needs attention"));
+}
 function report() {
   document.title = `${data.state} Medicaid drug spending, ${name(data.quarter)}`;
   show(banner(), el("h1", {}, document.title), el("p", { class: "quiet" }, `Made ${day(data.made)} from CMS data checked ${day(data.data_from)}`),
-    attention(),
-    el("h2", {}, "Dashboard"),
-    data.no_charts ? el("p", { class: "lead" }, `No charts or story this time: ${data.no_charts}.`) : [
+    data.no_charts ? [el("p", { class: "lead after" }, `No charts or stories this time: ${data.no_charts}.`), attention()] : [
+      alarm(), el("h2", {}, "Dashboard"),
       el("p", { class: "lead" }, (data.quarter === data.audited ? "" : `${name(data.audited)} is only ${percent(data.audited_share, false, 1)} approved, and it takes ${percent(data.min_approved, false)}. `)
         + `The charts show ${name(data.quarter)}, the newest quarter with at least ${percent(data.min_approved, false)} of spending approved.`),
       tiles(), el("div", { class: "grid" }, trend(), movers(), el("div", { class: "stack" }, types(), trust()), el("div", { class: "stack" }, bridge(), compared())),
       el("h2", {}, "What it means"),
-      stories()],
+      stories(), attention()],
     el("footer", {}, el("p", {}, "Spending is what Medicaid paid for drugs before makers' rebates, so the final cost is lower. CMS hides counts under 11, so small drugs can be missing."),
       el("p", {}, "Other states' numbers haven't been reviewed. The typical state is the middle one, so a few wrong numbers can't move it much."),
       el("p", {}, "Source: Centers for Medicare & Medicaid Services, State Drug Utilization Data and National Average Drug Acquisition Cost.")));

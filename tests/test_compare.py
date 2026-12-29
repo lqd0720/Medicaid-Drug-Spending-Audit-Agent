@@ -17,7 +17,7 @@ from agent import run as audit
 from agent.investigate import Budget
 from evaluation import compare
 
-URL, PAGE = "https://example.org/zepbound", "News, 4 November 2025\nZepbound’s list price fell in November 2025 after a federal agreement.\nOther words follow here."
+URL, PAGE = "https://example.org/zepbound", "News, 4 November 2025\nZepbound’s list price fell in November 2025 after a federal agreement.\nOther words follow here, on a page that also names the drug."
 FACT = {"claim": "A federal agreement cut the list price of Zepbound in November 2025.", "url": URL, "quote": "Zepbound's list price fell in November 2025 after a federal agreement.", "when": "2025-11"}
 
 
@@ -105,6 +105,8 @@ def test_the_page_never_says_which_version_is_which(h, cms, paid, tmp_path, caps
     ({"when": "2023-11"}, "have moved this year"),
     ({"when": "November"}, "the date is missing"),
     ({"claim": "The price fell by 35% in November 2025."}, "the claim has a number"),
+    ({"claim": "A federal agreement led to lower spending on Zepbound in November 2025."}, "Say only what happened"),
+    ({"quote": "Other words follow here, on a page that also names the drug."}, "name Zepbound"),
     ({"quote": "a federal agreement."}, "one or two whole sentences"),
 ])
 def test_a_fact_needs_its_quote_on_the_page(h, paid, tmp_path, change, told):
@@ -160,6 +162,32 @@ def test_what_a_story_may_do_with_an_outside_fact(h):
     assert "w2 is about Ozempic" in wrong(why=cited.replace("w1", "w2"))
     assert "what_changed can't use" in wrong(what_changed=good["what_changed"] + " A price cut came first {w1}.")
     assert "must say may" in wrong(why="The price was {f3}. A federal agreement cut its list price in November 2025 {w1}.")
+
+
+def test_web_facts_stay_with_the_stories_and_are_looked_up_once(h, cms, paid):  # noqa: F811
+    lookups = lambda: sum("submit_facts" in str(b["tools"]) and len(b["messages"]) == 1 for b in paid.sent)
+    shown = lambda: insight.for_page(cms.dir / "audit.duckdb", h["quarter"])
+    assert insight.run(cms.dir, 0.4) == 0
+    first, cited = lookups(), shown()["stories"][1]
+    assert first == len(h["changes"]) and cited["web"][0]["url"] == URL and "[1]" in cited["why"] and cited["label"] == "possible"
+    asked = len(paid.sent)
+    assert insight.run(cms.dir, 0.4) == 0 and len(paid.sent) == asked  # nothing changed, so nothing is asked
+    assert insight.run(cms.dir, 0.4, again=True) == 0 and lookups() == first and shown()["stories"][1]["web"]  # new stories, no new searches
+
+
+def test_a_failed_lookup_is_tried_again(h, cms, paid, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(settings, "RESEARCH_LIMIT", 0.01)
+    assert insight.run(cms.dir, 0.4) == 0 and insight.for_page(cms.dir / "audit.duckdb", h["quarter"])["stories"][1]["web"] == []
+    monkeypatch.setattr(settings, "RESEARCH_LIMIT", 0.3)
+    assert insight.run(cms.dir, 0.4) == 0 and insight.for_page(cms.dir / "audit.duckdb", h["quarter"])["stories"][1]["web"]
+
+
+def test_a_quote_has_to_be_about_the_drug():
+    page = "CAPLYTA\nPreferred\nMoved from Non-Preferred to Preferred\nVRAYLAR\nPreferred\nMoved from Non-Preferred to Preferred\nZURZUVAE\nNon-Preferred\nNew limit"
+    assert web.about("Moved from Non-Preferred to Preferred", "Vraylar", page) == "VRAYLAR Preferred Moved from Non-Preferred to Preferred"
+    assert web.about("Moved from Non-Preferred to Preferred", "Zurzuvae", page) is None  # its name comes after
+    assert web.about("Zurzuvae costs less.", "Zurzuvae", page) == "Zurzuvae costs less."
+    assert web.EFFECT.search("It launched in January, which pushed down use") and not web.EFFECT.search("The plan moved it from non-preferred to preferred")
 
 
 def test_only_the_open_web_is_read(monkeypatch):

@@ -1,10 +1,8 @@
 """Look outside the data for what may have moved a drug. This calls a paid service.
 
 One small request per drug: the model searches the open web, asks our code to read pages, and hands in facts.
-A fact counts only if code finds its quote word for word on a page it read, the page names the drug, and the
-date fits the change. Every page read is saved, so a source can be checked after a site changes.
-
-Only the comparison in evaluation/compare.py uses this. The report's stories don't, unless that version wins.
+A fact counts only if code finds its quote word for word on a page it read, the quote is about that drug, and
+the date fits the change. Every page read is saved, so a source can be checked after a site changes.
 """
 import hashlib
 import ipaddress
@@ -35,9 +33,19 @@ MAX_BYTES, SHOWN, FACTS = 8_000_000, 6000, 2
 MONTHS_BEFORE = 6        # an event can take this long to show in a year's change
 
 
+BEFORE = 40              # characters. In a table, the drug's name stands just before what is said about it
+# A page can say what happened. That it moved the spending is for the story to weigh, with the word may
+EFFECT = re.compile(r"\b(push(?:ed|ing|es)|caus(?:ed|ing|es)|led to|lead(?:s|ing) to|drove|driv(?:en|ing|es)|result(?:ed|ing|s) in|explain(?:s|ed|ing)?)\b", re.I)
+
+
+def flat(said: str) -> str:
+    """One line of text, with plain quotes and dashes."""
+    return re.sub(r"\s+", " ", clean(said).translate(str.maketrans("‘’“”", "''\"\""))).strip()
+
+
 def plain(said: str) -> str:
     """For comparing a quote with its page: spacing, dashes, curly quotes and capitals don't matter."""
-    return re.sub(r"\s+", " ", clean(said).translate(str.maketrans("‘’“”", "''\"\""))).strip().casefold()
+    return flat(said).lower()
 
 
 # ---------- reading pages ----------
@@ -101,6 +109,7 @@ class Found:
     drug: str
     facts: list[dict] = field(default_factory=list)
     stopped: str | None = None
+    try_again: bool = False  # it stopped for a reason that has nothing to do with the drug
     cost: float = 0.0
     calls: int = 0
     searches: int = 0
@@ -135,6 +144,18 @@ def fits(when: str, quarter: str) -> bool:
     return last - 14 - MONTHS_BEFORE <= month <= last
 
 
+def about(quote: str, drug: str, page: str) -> str | None:
+    """The quote, if it is about this drug: it names it, or it follows its name in a table. Then it starts with the name."""
+    named, whole, wanted = re.compile(rf"\b{re.escape(drug.lower())}\b"), flat(page), plain(quote)
+    if named.search(wanted):
+        return flat(quote)
+    for m in re.finditer(re.escape(wanted), whole.lower()):
+        start = max(0, m.start() - BEFORE)
+        if there := list(named.finditer(whole.lower(), start, m.start())):
+            return whole[there[-1].start():m.end()]
+    return None
+
+
 def wrong_with(fact: dict, drug: str, quarter: str, pages: dict[str, dict]) -> str | None:
     page = pages.get(fact["url"])
     if page is None:
@@ -144,20 +165,31 @@ def wrong_with(fact: dict, drug: str, quarter: str, pages: dict[str, dict]) -> s
         return "the quote must be one or two whole sentences"
     if quote not in whole:
         return "the quote isn't on the page word for word"
-    if re.search(rf"\b{re.escape(drug.casefold())}\b", whole) is None:
-        return f"the page never names {drug}"
+    if about(fact["quote"], drug, page["text"]) is None:
+        return f"the quote doesn't name {drug}. In a table, copy the row from its name on"
     if not fits(fact["when"], quarter):
         return "the date is missing, or it can't have moved this year's spending"
     if fact["when"][:4] not in whole:
         return f"the page never mentions {fact['when'][:4]}"
     if extra := set(re.findall(r"\d[\d,.]*\d|\d", fact["claim"])) - set(re.findall(r"\d[\d,.]*\d|\d", fact["quote"])) - {fact["when"][:4]}:
         return f"the claim has a number the quote doesn't ({', '.join(sorted(extra))})"
+    if m := EFFECT.search(fact["claim"]):
+        return f"the claim says what the event did to spending or use (\"{m[0]}\"). Say only what happened"
     return None
+
+
+def rules() -> str:
+    return Path(__file__).with_name("web.md").read_text().format(searches=SEARCHES, facts=FACTS)
+
+
+def mark(h: dict, drug: str, model: settings.Model = settings.RESEARCHER) -> str:
+    """Everything a lookup depends on. If it is the same, the answer from last time still counts."""
+    return hashlib.sha256("\n".join([rules(), json.dumps(tools()), question(h, drug), model.id, model.effort]).encode()).hexdigest()
 
 
 def look(client, h: dict, drug: str, budget: Budget, folder: Path, model: settings.Model = settings.RESEARCHER) -> Found:
     out, messages, seen, pages, corrected = Found(drug), [{"role": "user", "content": question(h, drug)}], {}, {}, False
-    system = Path(__file__).with_name("web.md").read_text().format(searches=SEARCHES, facts=FACTS)
+    system = rules()
     size = 1500 + (len(system) + len(json.dumps(tools())) + len(messages[0]["content"])) * 2 // 3
     out.log.append(messages[0])
     while True:
@@ -168,7 +200,7 @@ def look(client, h: dict, drug: str, budget: Budget, folder: Path, model: settin
         elif size + left * RESULT_TOKENS > LONG:
             out.stopped = "there is too much to read"
         elif out.cost + highest > model.case_limit or not budget.reserve(highest):
-            out.stopped = "the spending limit was reached"
+            out.stopped, out.try_again = "the spending limit was reached", True
         if out.stopped:
             return out
         spent = 0.0
@@ -179,7 +211,7 @@ def look(client, h: dict, drug: str, budget: Budget, folder: Path, model: settin
             spent = cost(model, reply.usage) * (5 if prompt_tokens(reply.usage) > LONG else 1) + used * PER_SEARCH
             out.searches += used
         except (anthropic.RateLimitError, anthropic.APIConnectionError, anthropic.InternalServerError) as e:
-            out.stopped = f"the service was unavailable ({type(e).__name__})"
+            out.stopped, out.try_again = f"the service was unavailable ({type(e).__name__})", True
             return out
         finally:
             budget.settle(highest, spent)
@@ -222,7 +254,7 @@ def look(client, h: dict, drug: str, budget: Budget, folder: Path, model: settin
                         if why := wrong_with(f, drug, h["quarter"], pages):
                             problems.append(f"- \"{f['claim']}\": {why}")
                         else:
-                            good.append(f | {"drug": drug, "title": pages[f["url"]]["title"], "site": urlsplit(f["url"]).hostname.removeprefix("www.")})
+                            good.append(f | {"quote": about(f["quote"], drug, pages[f["url"]]["text"]), "drug": drug, "title": pages[f["url"]]["title"], "site": urlsplit(f["url"]).hostname.removeprefix("www.")})
                     if corrected or not problems:
                         out.facts += good
                         return out
@@ -236,10 +268,14 @@ def look(client, h: dict, drug: str, budget: Budget, folder: Path, model: settin
 
 def research(client, h: dict, budget: Budget, folder: Path, drugs: list[str] | None = None) -> tuple[list[dict], list[Found]]:
     """Facts about the drugs that moved most, each with an id a story can cite."""
+    drugs = [m["drug"] for m in h["changes"]] if drugs is None else drugs
     with ThreadPoolExecutor(settings.PARALLEL) as pool:
-        found = list(pool.map(lambda d: look(client, h, d, budget, folder), drugs or [m["drug"] for m in h["changes"]]))
-    facts = [f for x in found for f in x.facts]
-    return [f | {"id": f"w{i}"} for i, f in enumerate(facts, 1)], found
+        found = list(pool.map(lambda d: look(client, h, d, budget, folder), drugs))
+    return numbered([f for x in found for f in x.facts]), found
+
+
+def numbered(facts: list[dict]) -> list[dict]:
+    return [f | {"id": f"w{i}"} for i, f in enumerate(facts, 1)]
 
 
 def for_writer(facts: list[dict]) -> str:

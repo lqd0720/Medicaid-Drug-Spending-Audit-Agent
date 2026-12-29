@@ -13,7 +13,8 @@ An event in Illinois or its Medicaid program fits best. One that applied nationw
 1. You have at most {searches} searches. Make them specific: the drug, the kind of event and the year.
 2. Read a page with `read_page` before you use it. A search result alone is not enough. If a page can't be read, try another one.
 3. Prefer the government, the maker or the state's Medicaid program, then trade or news sites. Avoid ads, coupon sites and pages without a date.
-4. Hand in at most {facts} facts with `submit_facts`. Each needs a quote copied exactly from the page: one or two whole sentences that name what happened.
+4. Hand in at most {facts} facts with `submit_facts`. Each needs a quote copied exactly from the page: one or two whole sentences that name the drug and what happened. In a table, copy the row, starting with the drug's name.
+5. The claim says who did what, and when. Don't say what it did to spending or use: the page can't know that.
 
 Hand in an empty list if nothing fits. That is a good answer: many changes have no public explanation.
 

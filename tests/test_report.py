@@ -3,13 +3,14 @@ import json
 import re
 import shutil
 import subprocess
+from pathlib import Path
 
 import duckdb
 import pytest
 from test_handoff import LAST, cms, made, model, person  # noqa: F401
 
+from agent import handoff, settings
 from agent import run as audit
-from agent import settings
 from pipeline.config import ROOT
 from pipeline.load import connect
 from report import build as report
@@ -136,6 +137,56 @@ def test_the_error_report_follows_the_audit(cms, model):  # noqa: F811
         con.execute("update ops.decisions set evidence = replace(evidence, '7.654', '9.999'), explanation = 'Spending was 9.999 million (T1, row r1).' where drug = 'Ozempic'")
     stale = next(f for f in report.page_data(cms.dir)["errors"] if (f["drug"], f["quarter"]) == ("Ozempic", LAST))
     assert (len(stale["evidence"]), stale["outdated"], stale["explanation"], stale["explanation_outdated"]) == (1, 1, None, True)
+
+
+def test_a_story_gets_a_chart_that_agrees_with_its_figures(made):  # noqa: F811
+    stories = [{"drugs": ["Zepbound", "Ozempic", "Wegovy"]}, {"drugs": []}]
+    with duckdb.connect(str(made.dir / "audit.duckdb"), read_only=True) as con:
+        report.story_charts(con, LAST, stories)
+        year = handoff.over_a_year(con, LAST, ["Zepbound", "Wegovy"])
+        held = {(d, q) for d, q in con.execute("select drug, quarter from number_status where state = 'IL' and status = 'held'").fetchall()}
+        every = handoff.every_quarter(con, LAST, ["Zepbound", "Wegovy", "Ozempic"])
+    assert stories[1]["charts"] == []
+    zepbound = stories[0]["charts"][0]
+    assert (zepbound["drug"], zepbound["what"], zepbound["mine_text"], zepbound["typical_text"]) == ("Zepbound", "price", "-50%", "-50%")  # its price halved
+    assert "Ozempic" not in {c["drug"] for c in stories[0]["charts"]}  # held, so it gets no chart
+    for c in stories[0]["charts"]:
+        kind, last = {"used": "used", "price": "price"}[c["what"]], c["quarters"][-1]
+        assert (last["mine"] - 100, last["typical"] - 100) == pytest.approx((year[c["drug"]][kind], year[c["drug"]][f"typical_{kind}"]))
+        assert next(q for q in c["quarters"] if q["quarter"] == c["base"])["mine"] == pytest.approx(100)
+    gap = next(q for q in zepbound["quarters"] if q["quarter"] == "2025-Q4")
+    assert gap["is_held"] and gap["mine"] is None and gap["prescriptions"] is None and gap["typical"]
+    assert held and {(r["drug"], r["quarter"]) for r in every if r["is_held"]} == {(d, q) for d, q in held if d in ("Zepbound", "Wegovy", "Ozempic")}
+    assert all(r["prescriptions"] is r["used"] is r["price"] is None for r in every if r["is_held"])
+
+
+CHROME = next((c for c in ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", shutil.which("google-chrome"), shutil.which("chromium")) if c and Path(c).exists()), None)
+
+
+def drawn(html, tmp_path):
+    """What a browser makes of the page, and anything it complained about."""
+    path = tmp_path / "page.html"
+    path.write_text(html)
+    done = subprocess.run([CHROME, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={tmp_path / 'profile'}", "--virtual-time-budget=2000",
+                           "--enable-logging=stderr", "--dump-dom", path.as_uri()], capture_output=True, text=True, timeout=60)
+    return done.stdout, [line for line in done.stderr.split("\n") if "CONSOLE" in line]
+
+
+@pytest.mark.skipif(not CHROME, reason="Chrome isn't installed")
+def test_charts_come_first_then_stories_then_problems(made, monkeypatch, tmp_path):  # noqa: F811
+    monkeypatch.setattr(settings, "MIN_APPROVED", 0.01)
+    page = report.page_data(made.dir)
+    story = {"title": "A title", "drugs": ["Zepbound"], "what_changed": "It fell.", "why": "A cut was announced. [1]", "comparison": "So did others.", "next_step": "Wait.",
+             "label": "possible", "causes": [], "figures": [], "in_review": [], "sources": [],
+             "web": [{"drug": "Zepbound", "title": "News", "site": "example.org", "url": "https://example.org/a", "quote": "Zepbound costs less.", "when": "2025-11"}]}
+    with duckdb.connect(str(made.dir / "audit.duckdb"), read_only=True) as con:
+        report.story_charts(con, page["quarter"], [story])
+    heads = lambda dom: re.findall(r"<h2[^>]*>(.*?)</h2>", dom)
+    dom, errors = drawn(report.page(page | {"insight": {"written": page["made"], "model": "m", "stories": [story], "outdated": 0}}), tmp_path)
+    assert not errors and heads(dom) == ["Dashboard", "What it means", "What needs attention"]
+    assert "Zepbound: price by quarter" in dom and 'href="https://example.org/a"' in dom and 'href="#attention"' in dom
+    dom, errors = drawn(report.page(page | {"dashboard": None, "insight": None, "no_charts": "the audit didn't finish"}), tmp_path)
+    assert not errors and heads(dom) == ["What needs attention"] and "the audit didn" in dom
 
 
 def test_a_quarter_held_as_a_whole_is_checked_like_the_rest(cms):  # noqa: F811

@@ -52,6 +52,14 @@ def connect(data_dir: Path) -> duckdb.DuckDBPyConnection:
             mark varchar,     -- what they were written from: if it is the same, they are reused
             stories varchar, dropped varchar,  -- JSON
             cost_usd double)""")
+    con.execute("alter table ops.stories add column if not exists web varchar")  # JSON: the facts from outside the data they could cite
+    # What a web search found about one drug's change, also when that was nothing. The same question is never paid for twice.
+    con.execute("""
+        create table if not exists ops.lookups (
+            looked_at timestamptz default now(), quarter varchar, drug varchar,
+            mark varchar,     -- the question, the instructions and the model
+            facts varchar,    -- JSON
+            cost_usd double)""")
     con.execute("""
         create table if not exists ops.runs (
             run_id varchar primary key, started_at timestamptz,

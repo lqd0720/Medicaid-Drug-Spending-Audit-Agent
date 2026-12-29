@@ -147,6 +147,32 @@ def over_a_year(con, quarter: str, drugs: list[str]) -> dict[str, dict]:
         from sharp left join used using (drug) left join price using (state, drug) group by drug""", drugs, quarter, shift(quarter, -4), *[FOCUS_STATE] * 8)}
 
 
+def every_quarter(con, quarter: str, drugs: list[str]) -> list[dict]:
+    """Prescriptions and price in each quarter up to this one, with the quarter a year before it set to 100. For the chart beside a story.
+
+    The price formula is the one in over_a_year, so a chart ends exactly where the story's figures do. A held Illinois quarter has no value.
+    drugs: only ones that are approved in both quarters, as there."""
+    return rows(con, """
+        with codes as (
+            select n.state, d.drug, n.ndc, year(n.quarter_start) || '-Q' || quarter(n.quarter_start) as quarter, n.units, n.prescriptions, n.spend::double as spend
+            from int_ndc_quarter n join int_drugs d using (ndc) where n.version_recency = 1 and n.state <> 'XX' and list_contains($1::varchar[], d.drug)),
+        base as (select * from codes where quarter = $3),
+        price as (
+            select a.state, a.drug, a.quarter, 100 * sum(a.spend / a.units * (a.units + b.units)) / sum(b.spend / b.units * (a.units + b.units)) as price
+            from codes a join base b using (state, ndc) where a.units > 0 and b.units > 0 and b.spend > 0 group by all),
+        used as (
+            select a.state, a.drug, a.quarter, a.n, 100 * a.n / nullif(b.n, 0) as used
+            from (select state, drug, quarter, sum(prescriptions) as n from codes group by all) a join (select state, drug, sum(prescriptions) as n from base group by all) b using (state, drug)),
+        moved as (select state, drug, quarter, n, used, price from used left join price using (state, drug, quarter)),
+        shown as (select distinct drug, q.quarter from moved, (select distinct quarter from codes where quarter <= $2) q),
+        typical as (select drug, quarter, median(used) as typical_used, median(price) as typical_price from moved where state <> $4 group by all)
+        select s.drug, s.quarter, coalesce(h.status = 'held', false) as is_held,
+            case when is_held then null else b.n end as prescriptions, case when is_held then null else b.used end as used, case when is_held then null else b.price end as price,
+            t.typical_used, t.typical_price
+        from shown s left join moved b on b.state = $4 and b.drug = s.drug and b.quarter = s.quarter left join typical t on t.drug = s.drug and t.quarter = s.quarter
+        left join number_status h on h.state = $4 and h.drug = s.drug and h.quarter = s.quarter order by s.drug, s.quarter""", drugs, quarter, shift(quarter, -4), FOCUS_STATE)
+
+
 def cell(v, places: int = 1):
     return None if v is None else round(float(v), places)
 

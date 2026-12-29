@@ -1,8 +1,9 @@
 """Write the stories at the end of the report page: python -m agent.insight [--dry-run] [--again]. This calls a paid service.
 
-The model reads only what the handoff passes on. It points to figures and never types one: code looks each
-one up, writes it into the text and decides how sure a cause may sound. A story that fails a check gets one
-correction. If it still fails, it is dropped and the others stay.
+First, agent/web.py looks for events that may explain the changes that moved the most dollars. Then the model
+reads that and what the handoff passes on, and nothing else. It points to figures and never types one: code looks
+each one up, writes it into the text and decides how sure a cause may sound. A story that fails a check gets two
+corrections. If it still fails, it is dropped and the others stay.
 
 The audit runs this when it finishes. On the same data it writes nothing new and costs nothing.
 """
@@ -26,7 +27,8 @@ from . import handoff, settings, web
 from .figures import FELL, ILLINOIS, ROSE, Figure, NoFigure, fill, locate, look_up, name
 from .investigate import CHARS_PER_TOKEN, Budget, cost, most, prompt_tokens, record, text
 
-STORIES = 3
+STORIES, CORRECTIONS = 3, 2
+PER_LOOKUP = 0.026  # dollars for one drug on the web, measured on 2026-12-28. For a dry run only
 BODY = ("what_changed", "why", "comparison")
 PARTS = ("title", *BODY, "next_step")
 START = re.compile(r"(Check|Watch|Ask|Compare|Look|Review|Investigate|No action needed)\b")
@@ -45,7 +47,7 @@ SURE = re.compile(r"\b(likely|probably)\b", re.I)
 # Reasons a model may know from elsewhere. They are fine only if the handoff has them too
 OUTSIDE = re.compile(r"\b(medicare|negotiat\w+|patents?|rebates?|fda|shortages?|inflation|congress|federal|laws?|lawsuits?|manufacturers?|makers?|advertis\w+|indications?|guidelines?|exclusivity|approved for)\b", re.I)
 HIDDEN = re.compile(r"\b(T\d+|c\d+|[a-z]+_[a-z_]+|the audit|the handoff)\b")
-PROCESS = re.compile(r"\b((?:been |not |un)?reviewed|(?:the|no|any) reviews?|approved (?:list|numbers?|changes?)|clears? review|on file|saved list)\b")
+PROCESS = re.compile(r"\b((?:been |not |un)?reviewed|(?:the|no|any) reviews?|approved (?:list|numbers?|changes?)|(?:linked|listed|given) causes?|clears? review|on file|saved list)\b")
 NOT = re.compile(r"\b(no|not|nothing|none|never|cannot|isn't|hasn't|haven't|doesn't|can't)\b[^.;:]{0,40}$", re.I)
 # The tables count states past these two limits, so a story has to be able to name them
 LIMITS = re.compile(r"\b(?:more than|over|at least) (15|30) ?(?:%|percent)")
@@ -75,8 +77,8 @@ def handed(h: dict) -> str:
 
 
 def mark(h: dict, model: settings.Model) -> str:
-    """Everything the stories depend on. If none of it changed, there is nothing new to write."""
-    return hashlib.sha256("\n".join([system(bool(h.get("web"))), json.dumps(tools()), handed(h), model.id, model.effort]).encode()).hexdigest()
+    """Everything the stories depend on, except what the web said. If none of it changed, there is nothing new to write."""
+    return hashlib.sha256("\n".join([system(web=True), json.dumps(tools()), handoff.text(h), web.rules(), json.dumps(web.tools()), model.id, model.effort]).encode()).hexdigest()
 
 
 def sentences(said: str) -> list[str]:
@@ -206,6 +208,7 @@ def problems_of(h: dict, story: dict, taken: set[str] = frozenset()) -> list[str
             out.append(f"{p} gives an amount in words ({m[0]}). Point to a figure instead")
         if m := HIDDEN.search(re.sub(r"\{[fw]\d+\}", "", said[p])):
             out.append(f"{p} mentions something the reader can't see: {m[0]}")
+        before = ""
         for s in sentences(said[p]):
             mine = {i: figures[i] for i in re.findall(r"\{(f\d+)\}", s) if i in figures}
             seen += " " + s
@@ -220,7 +223,9 @@ def problems_of(h: dict, story: dict, taken: set[str] = frozenset()) -> list[str
                 if not any(f.over for f in mine.values()):
                     out.append(f"\"{m[0]}\" speaks for every state. Say \"the typical state\", or give a count of states that moved in the same sentence")
             for i, f in mine.items():
-                if f.over and not (YEAR if f.over == 4 else LAST).search(s):
+                right, other = (YEAR, LAST) if f.over == 4 else (LAST, YEAR)
+                # "Over the same year, use fell far less. Spending fell by more than 30% in 16 states." The first sentence sets the time for both
+                if f.over and not (right.search(s) or right.search(before) and not other.search(before + s)):
                     out.append(f"{i} counts states that moved from {'a year before' if f.over == 4 else 'the quarter before'}. Say that in the same sentence")
             if why := total_problem(h, s, mine):
                 out.append(why)
@@ -237,6 +242,7 @@ def problems_of(h: dict, story: dict, taken: set[str] = frozenset()) -> list[str
             strange = [w for w in re.findall(r"(?<=[a-z,;] )[A-Z][A-Za-z]+", s) if w.lower() not in allowed and w not in FINE]
             if strange and p != "next_step":
                 out.append(f"{p} names something the tables don't: {', '.join(strange)}")
+            before = s
         if p != "next_step":
             if m := PROCESS.search(said[p]):
                 out.append(f"{p} speaks of how the numbers were checked ({m[0]}). The page says that itself")
@@ -281,7 +287,7 @@ def card(h: dict, story: dict) -> dict:
     outside, cited_web = {f["id"]: f for f in h.get("web", [])}, list(dict.fromkeys(re.findall(r"\{(w\d+)\}", " ".join(story[p] for p in PARTS))))
     numbered = lambda said: re.sub(r"\s*\{(w\d+)\}", lambda m: f" [{cited_web.index(m[1]) + 1}]", said)
     return {p: numbered(fill(story[p].strip(), figures)[0]) for p in PARTS} | {
-        "web": [{k: outside[w][k] for k in ("title", "site", "url", "quote", "when")} for w in cited_web],
+        "web": [{k: outside[w][k] for k in ("drug", "title", "site", "url", "quote", "when")} for w in cited_web],
         "drugs": story["drugs"], "label": label(h, story), "causes": list(reasons), "sources": list(sources.values()),
         "in_review": [{"drug": d, "quarters": sorted(qs, key=lambda q: (q[-4:], q))} for d, qs in held.items()],
         "figures": [{"about": f.about, "what": f.what, "where": f.where, "when": f.when(), "text": f.text()} for f in (figures[i] for i in order)]}
@@ -299,7 +305,7 @@ class Result:
 
 
 def write(client, h: dict, budget: Budget, model: settings.Model = settings.WRITER) -> Result:
-    messages, out, corrected, rules = [{"role": "user", "content": handed(h)}], Result(), False, system(bool(h.get("web")))
+    messages, out, corrected, rules = [{"role": "user", "content": handed(h)}], Result(), 0, system(bool(h.get("web")))
     out.log.append(messages[0])
     # Tokens the next prompt can have at most. Tables full of digits took 1.85 characters per token, so this leaves room
     size = 1000 + (len(rules) + len(json.dumps(tools())) + len(messages[0]["content"])) * 2 // 3
@@ -347,10 +353,10 @@ def write(client, h: dict, budget: Budget, model: settings.Model = settings.WRIT
                     failed.append(story | {"problems": wrong})
                 else:
                     out.stories.append(story)
-            if corrected or not failed:
+            if corrected == CORRECTIONS or not failed:
                 out.dropped = failed
                 return out
-            corrected = True
+            corrected += 1
             said = [f"Recorded: {', '.join(repr(s['title']) for s in out.stories) or 'none yet'}. Don't send those again. Fix the ones below and submit only them. If one can't be fixed, leave it out."]
             said += [f"\n\"{s['title']}\":\n- " + "\n- ".join(s["problems"]) for s in failed]
             out.dropped = failed  # stands if no better answer comes
@@ -395,12 +401,36 @@ def for_page(db: Path, quarter: str) -> dict:
         last = newest(con, quarter)
     if last is None:
         return {"written": None, "stories": [], "outdated": 0}
-    h, good, given = handoff.build(db, quarter), [], json.loads(last["stories"])
+    h, good, given = handoff.build(db, quarter) | {"web": json.loads(last.get("web") or "[]")}, [], json.loads(last["stories"])
     for story in given:
         story = from_kept(h, story)
         if not problems_of(h, story, {d for s in good for d in s["drugs"]}):
             good.append(story)
     return {"written": last["written_at"], "model": last["model"], "stories": [card(h, s) for s in good], "outdated": len(given) - len(good)}
+
+
+# ---------- What the web said ----------
+def known(con, h: dict) -> dict[str, list[dict]]:
+    """Facts from earlier lookups, by drug, where the question is still the same."""
+    marks = {web.mark(h, m["drug"]): m["drug"] for m in h["changes"]}
+    if not con.execute("select count(*) from duckdb_tables() where schema_name = 'ops' and table_name = 'lookups'").fetchone()[0]:
+        return {}
+    return {marks[r["mark"]]: json.loads(r["facts"]) for r in handoff.rows(con, "select mark, facts from ops.lookups where list_contains(?::varchar[], mark) order by looked_at", list(marks))}
+
+
+def ask_the_web(client, data_dir: Path, h: dict, before: dict[str, list[dict]], limit: float) -> tuple[list[dict], float]:
+    """Facts about every drug that moved a lot, and what they cost. Only a new question is paid for."""
+    drugs, budget = [m["drug"] for m in h["changes"]], Budget(limit)
+    _, found = web.research(client, h, budget, data_dir / "web", [d for d in drugs if d not in before])
+    with connect(data_dir) as con:
+        for x in found:
+            if not x.try_again:
+                con.execute("insert into ops.lookups by name select ? as quarter, ? as drug, ? as mark, ? as facts, ? as cost_usd",
+                            [h["quarter"], x.drug, web.mark(h, x.drug), json.dumps(x.facts), x.cost])
+    for x in found:
+        print(f"  Web, {x.drug}: {len(x.facts)} facts in {x.searches} searches, ${x.cost:.4f}" + (f" ({x.stopped})" if x.stopped else ""))
+    facts = before | {x.drug: x.facts for x in found}
+    return web.numbered([f for d in drugs for f in facts[d]]), budget.spent
 
 
 def run(data_dir: Path, limit: float, dry_run: bool = False, again: bool = False) -> int:
@@ -412,25 +442,33 @@ def run(data_dir: Path, limit: float, dry_run: bool = False, again: bool = False
         return 1
     this = mark(h, model)
     with duckdb.connect(str(db), read_only=True) as con:
-        last = newest(con, h["quarter"])
-    if last and last["mark"] == this and not again:
+        last, before = newest(con, h["quarter"]), known(con, h)
+    new = len(h["changes"]) - len(before)
+    if last and last["mark"] == this and not new and not again:
         print(f"{h['quarter']}: nothing changed since the last stories, so there is nothing to pay for")
         return 0
     if dry_run:
-        tokens = (len(system()) + len(json.dumps(tools())) + len(handoff.text(h))) / CHARS_PER_TOKEN
-        print(f"{h['quarter']}: about ${(tokens * model.prices[1] + 5000 * model.prices[3]) / 1e6:.3f} on {model.id}, or a little more with a correction. Nothing was sent.")
+        tokens = (len(system(web=True)) + len(json.dumps(tools())) + len(handoff.text(h))) / CHARS_PER_TOKEN
+        print(f"{h['quarter']}: about ${(tokens * model.prices[1] + 15000 * model.prices[3]) / 1e6 + new * PER_LOOKUP:.2f} on {model.id}, with {new} drugs to look up on the web. Nothing was sent.")
         return 0
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
-    result = write(anthropic.Anthropic(max_retries=4), h, Budget(limit), model)
+    client = anthropic.Anthropic(max_retries=4)
+    # Enough is kept back for writing, whatever the searches cost
+    facts, looked = ask_the_web(client, data_dir, h, before, min(settings.RESEARCH_LIMIT, max(0.0, limit - model.case_limit)))
+    if last and last["mark"] == this and facts == json.loads(last.get("web") or "[]") and not again:
+        print(f"{h['quarter']}: the web had nothing new, so the last stories stay. ${looked:.4f}")
+        return 0
+    h["web"] = facts
+    result = write(client, h, Budget(limit - looked), model)
     folder = data_dir / "insights"
     folder.mkdir(exist_ok=True)
     (folder / f"{run_id}.json").write_text(json.dumps(result.__dict__, indent=1, default=str))
     if result.stories or not result.stopped:  # an answer without a usable story is kept too, so it isn't paid for again
         with connect(data_dir) as con:
-            con.execute("insert into ops.stories by name select ? as run_id, ? as quarter, ? as model, ? as mark, ? as stories, ? as dropped, ? as cost_usd",
+            con.execute("insert into ops.stories by name select ? as run_id, ? as quarter, ? as model, ? as mark, ? as stories, ? as dropped, ? as web, ? as cost_usd",
                         [run_id, h["quarter"], model.id, this, json.dumps([to_keep(h, s) for s in result.stories]),
-                         json.dumps(result.dropped), result.cost])
-    print(f"{h['quarter']}: {len(result.stories)} stories written, {len(result.dropped)} dropped, ${result.cost:.4f}")
+                         json.dumps(result.dropped), json.dumps(facts), result.cost + looked])
+    print(f"{h['quarter']}: {len(result.stories)} stories written, {len(result.dropped)} dropped, ${result.cost + looked:.4f}")
     for s in result.dropped:
         print(f"  Dropped \"{s['title']}\": {'; '.join(s['problems'])}")
     if result.stopped:
@@ -441,7 +479,7 @@ def run(data_dir: Path, limit: float, dry_run: bool = False, again: bool = False
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--data-dir", type=Path, default=ROOT / "data")
-    p.add_argument("--limit", type=float, default=settings.WRITER.case_limit, help="most to spend, in dollars")
+    p.add_argument("--limit", type=float, default=settings.STORIES_LIMIT, help="most to spend, in dollars")
     p.add_argument("--dry-run", action="store_true", help="say what it would cost and send nothing")
     p.add_argument("--again", action="store_true", help="write new stories even if nothing changed")
     a = p.parse_args()

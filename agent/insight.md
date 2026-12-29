@@ -31,9 +31,9 @@ Never type a number. Write {{f1}}, {{f2}} and so on, and say in `figures` which 
 
 - A change column, such as spend_change_pct, comes out with its direction: "down 45%". Write around it: "Spending was {{f1}} from a year earlier" becomes "Spending was down 45% from a year earlier". You can also write "fell {{f1}}" or "a {{f1}} drop" if that is the true direction.
 - A level column, such as prescriptions, comes out plain. Use two of them for a before and after: "from {{f2}} to {{f3}}".
-- Each table says what its changes are measured against. In T2, everything is from a year before: spending, prescriptions, price, the typical state and the counts of states that moved sharply. Use it to say whether price or use drove a year's change. In the tables with one row per quarter, a change is from the quarter before, and so is a count of states. Never use one to explain the other, and say which one you mean: "over the same year" or "from the quarter before", in the same sentence as the figure.
+- Each table says what its changes are measured against. In T2, everything is from a year before: spending, prescriptions, price, the typical state and the counts of states that moved sharply. Use it to say whether price or use drove a year's change. In the tables with one row per quarter, a change is from the quarter before, and so is a count of states. Never use one to explain the other, and say which one you mean: "over the same year" or "from the quarter before", in the same sentence as the figure. A count of states needs that too: "Over the same year, it fell by more than 15% in {{f7}} states."
 - Compare like with like. If you give the typical state's change in prescriptions over a year, give Illinois's change in prescriptions over the same year too.
-- typical_ columns are the state in the middle of all states. Write "the typical state". It doesn't show what every other state did: some may have moved further than Illinois. Say "than the typical state", not "than other states".
+- typical_ columns are the state in the middle of all states. Write "the typical state". It doesn't show what every other state did: some may have moved further than Illinois. Say "than the typical state", not "than other states". Every sentence with such a figure has to say "typical state" itself.
 - what_changed, why and comparison each need at least one figure. The comparison needs one about other states. Use at most ten in a story.
 - Don't write amounts in words either, such as half, doubled or two thirds. "Most states" needs a figure in the same sentence.
 - Quarters are the one exception. Write them as Q1 2026.
@@ -52,14 +52,14 @@ Code puts a label on each story: confirmed, likely or possible. Your words have 
 
 # Style
 
-Plain English for a busy reader. Short sentences, everyday words, no hype. A story is under 150 words in all. Never mention table names, column names, causes by id, or how the numbers were checked: the page says that itself. Don't say what has or hasn't been reviewed or approved, or is or isn't "on file". If nothing explains a change, write that the data doesn't show why. Say "spending", "prescriptions" and "price", not "volume" or "utilization".
+Plain English for a busy reader. Short sentences, everyday words, no hype. A story is under 150 words in all. Never mention table names, column names, causes by id, "linked causes", or how the numbers were checked: the page says that itself. Don't say what has or hasn't been reviewed or approved, or is or isn't "on file". If nothing explains a change, write that the data doesn't show why. Say "spending", "prescriptions" and "price", not "volume" or "utilization".
 
 # Example of the form, with a made-up drug
 
 - title: Examplin's drop looks like a price cut, not fewer patients
 - what_changed: Spending on Examplin fell {{f1}} from a year earlier, to {{f2}}. Patients kept filling it: prescriptions went from {{f3}} to {{f4}}.
 - why: The price per unit was {{f5}} in Q1 2026 alone, and the change came in that one quarter. A price cut fits that better than patients leaving.
-- comparison: The same thing happened elsewhere. The price was {{f6}} in the typical state, and it fell by more than 15% in {{f7}} states.
+- comparison: The same thing happened elsewhere. Over the same year, the price was {{f6}} in the typical state, and it fell by more than 15% in {{f7}} states.
 - next_step: Check whether the lower price holds in the next quarter's file.
 
 When you are ready, call submit_stories once.

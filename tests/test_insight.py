@@ -55,7 +55,7 @@ def tells(prompt):
 def writer(monkeypatch):
     """Replaces the paid service for both agents. writer.sent holds what the insight agent was sent, call by call."""
     class Writer:
-        sent, status, tell, seen = [], 200, staticmethod(lambda prompt, turn: tells(prompt) if turn == 0 else []), []
+        sent, looked, status, tell, seen = [], [], 200, staticmethod(lambda prompt, turn: tells(prompt) if turn == 0 else []), []
 
     def answer(request):
         body = json.loads(request.content)
@@ -67,12 +67,17 @@ def writer(monkeypatch):
                 return httpx2.Response(Writer.status, json={"type": "error", "error": {"type": "x", "message": "x"}})
             said = Writer.tell(first, len(body["messages"]) // 2)
             content, stop = ([use("submit_stories", stories=said)], "tool_use") if said is not None else ([], "max_tokens")
+        elif body["tools"][-1]["name"] == "submit_facts":
+            Writer.looked.append(first)
+            if Writer.status != 200:
+                return httpx2.Response(Writer.status, json={"type": "error", "error": {"type": "x", "message": "x"}})
+            content, stop = [use("submit_facts", facts=[])], "tool_use"
         else:
             content, stop = [use("submit_findings", findings=[{"number": "n1", "other_drug": "", "explanation": "x", **says(first)}])], "tool_use"
         return httpx2.Response(200, json={"id": "m", "type": "message", "role": "assistant", "model": body["model"], "stop_reason": stop, "stop_sequence": None,
                                           "content": content, "usage": {"input_tokens": 1000, "output_tokens": 100}})
 
-    Writer.sent, Writer.seen = [], []
+    Writer.sent, Writer.looked, Writer.seen = [], [], []
     client = anthropic.Anthropic(api_key="test", max_retries=0, base_url="http://offline.test",
                                  http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(answer)))
     monkeypatch.setattr(anthropic, "Anthropic", lambda **_: client)
@@ -110,8 +115,10 @@ def test_stories_carry_the_databases_figures_and_nothing_held(audited, writer):
 
 
 def test_the_same_data_is_never_paid_for_twice(audited, writer):
-    insight.run(audited.dir, 0.05)
-    assert insight.run(audited.dir, 0.05) == 0 and len(writer.sent) == 1
+    insight.run(audited.dir, 0.05)  # no money for the web, so it waits, and the stories aren't paid for again because of that
+    assert insight.run(audited.dir, 0.05) == 0 and len(writer.sent) == 1 and not writer.looked
+    assert insight.run(audited.dir, 0.4) == 0 and len(writer.sent) == 1 and len(writer.looked) == 2  # the web had nothing
+    assert insight.run(audited.dir, 0.4) == 0 and len(writer.looked) == 2
     run(audited.dir, download=False)  # a pipeline run on the same files: the audit has to finish again before new stories
     with pytest.raises(handoff.NotReady):
         handoff.build(audited.dir / "audit.duckdb")
@@ -130,13 +137,13 @@ def test_a_story_leaves_the_page_when_its_numbers_do(audited, writer):
     assert len(writer.seen) == calls  # making a page never asks a model
 
 
-def test_one_correction_then_only_the_bad_story_is_dropped(audited, writer):
+def test_two_corrections_then_only_the_bad_story_is_dropped(audited, writer):
     def tell(prompt, turn):
         good, bad = tells(prompt)
         bad["what_changed"] = "Spending on Zepbound rose {f1} from a year earlier, to {f2}."
         return [good, bad] if turn == 0 else [bad]
     writer.tell = staticmethod(tell)
-    assert insight.run(audited.dir, 0.05) == 0 and len(writer.sent) == 2
+    assert insight.run(audited.dir, 0.05) == 0 and len(writer.sent) == 3
     told = writer.sent[1]["messages"][-1]["content"][0]["content"]
     assert "Recorded: 'Wegovy fell when its coverage ended'" in told and "but the text says 'rose'" in told
     assert [s["title"] for s in on_page(audited)["stories"]] == ["Wegovy fell when its coverage ended"]
@@ -256,6 +263,10 @@ def test_a_count_of_states_says_over_which_period(ready):
     assert wrong("It fell by more than 30% in {f5} states from the quarter before.", quarter, LAST, fell) == ""
     assert "from a year before" in wrong("It fell by more than 30% in {f5} states.", year, "Zepbound", fell)
     assert wrong("Over the same year, it fell by more than 30% in {f5} states, so no other state fell further.", year, "Zepbound", fell) == ""
+    # A sentence can take its period from the one before it, unless that one names both periods
+    assert wrong("Over the same year, prices moved together. It fell by more than 30% in {f5} states.", year, "Zepbound", fell) == ""
+    assert "from the quarter before" in wrong("Over the same year, prices moved together. Only {f5} states saw it fall by more than 30%.", quarter, LAST, fell)
+    assert "from a year before" in wrong("It moved over the year and from the quarter before. It fell by more than 30% in {f5} states.", year, "Zepbound", fell)
     # How many states reported a drug says nothing about how it moved there
     assert "speaks for every state" in wrong("Other states did not see it: {f5} states reported it.", quarter, LAST, "states_reporting")
 

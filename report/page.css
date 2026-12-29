@@ -56,7 +56,15 @@ details ul { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
 details > p { font-size: 13px; margin-top: 6px; max-width: 75ch; }
 
 /* Stories */
-.stories { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; align-items: start; }
+.stories { display: grid; gap: 16px; }
+.story.drawn { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 32px; align-items: start; }
+.drawings { min-width: 0; }
+.drug + .drug { margin-top: 20px; }
+.story .drug h4 { margin-top: 0; }
+.web { margin: 2px 0 0; padding-left: 0; list-style: none; counter-reset: web; font-size: 13px; }
+.web li { counter-increment: web; margin-top: 4px; overflow-wrap: anywhere; }
+.web li::before { content: "[" counter(web) "] "; color: var(--ink-2); }
+.alarm { border-left: 4px solid var(--critical); padding: 6px 0 6px 12px; margin-top: 16px; }
 .story h3 { font-size: 17px; margin-bottom: 8px; text-wrap: balance; }
 .story h4 { font-size: 13px; font-weight: 600; margin: 12px 0 2px; }
 .story > p.quiet { font-size: 13px; margin-top: 10px; }
@@ -94,6 +102,7 @@ footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--grid);
 footer p { max-width: 80ch; margin-bottom: 6px; }
 
 @media (max-width: 860px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } .thirds { grid-template-columns: 1fr; gap: 18px; } }
+@media (max-width: 760px) { .story.drawn { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 680px) { .grid { grid-template-columns: minmax(0, 1fr); } main { padding: 20px 14px 48px; } }
 @media (max-width: 420px) { .tiles { grid-template-columns: minmax(0, 1fr); } }
 .card > ul { margin: 4px 0; padding-left: 18px; }
