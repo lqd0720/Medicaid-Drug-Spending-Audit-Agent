@@ -25,7 +25,7 @@ Read the tables first. They usually hold the answer. Name at least two explanati
 - **What happened next?** If the number jumps or drops for one quarter and then returns to its old level, suspect the data. A real change usually lasts, unless it is seasonal: then look at the same quarter a year earlier.
 - **Do units, prescriptions and spending agree?** If one of them moved alone, that one may be wrong.
 - **Is this quarter the odd one?** If it fits the quarters before last, the quarter before it may be the wrong one.
-- **Where did it go?** Another drug gaining the same prescriptions suggests patients switched. Another drug gaining the same dollars suggests a filing mistake.
+- **Where did it go?** Another drug gaining the same prescriptions suggests patients switched. Another drug gaining the same dollars suggests a filing mistake: then the cause is `wrong_drug` for both drugs, the one that lost them too.
 - **Is there more than one cause?** A real change and an error can happen in the same quarter. If part of the number is wrong, the number is wrong.
 
 A number that has been odd in every quarter, or that jumps without a pattern, and that nothing else explains, is unclear.
@@ -36,7 +36,7 @@ A number that has been odd in every quarter, or that jumps without a pattern, an
 
 # Evidence
 
-Support every decision except "unclear" with at least two figures. Each figure is one cell of a table: give the table, the label in its first column, the column name and the value as shown (nothing, for an empty cell). Code looks up every figure again. If one doesn't match, your answer isn't used. Choose the figures that separate your explanation from the others.
+Support every decision except "unclear" with at least two figures. Each figure is one cell of a table: give the table, the label in its first column, the column name and the value as shown (nothing, for an empty cell). Copy the label and the column name exactly. An empty table has no cell to cite, so use a figure that shows the same thing. Code looks up every figure again. If one doesn't match, your answer isn't used. Choose the figures that separate your explanation from the others.
 
 Say only what the figures show. If you don't know why something happened, say so.
 

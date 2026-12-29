@@ -258,12 +258,18 @@ def to_person(answer: dict, why: str) -> dict:
 
 
 def settle(job: Job, first: Result, second: Result) -> Result:
-    """Put the second look in place of the disputed answers. Its costs and calls are added."""
+    """Put the second look in place of the first one. Its costs and calls are added.
+
+    The numbers in a case can explain each other, so it replaces every answer that held up, not only the disputed one.
+    Doubtful ones stay with a person.
+    """
     out = Result(job.case, list(first.answers), None, second.try_again, first.cost + second.cost, first.calls + second.calls)
-    for i in disputed(job, first):
-        mine, rule = first.answers[i], job.rules[i][0]
-        if not second.answers:
-            out.answers[i] = to_person(mine, f"the second look gave no answer: {second.stopped}") | {"moved_up": True}
+    if not second.answers:
+        for i in disputed(job, first):
+            out.answers[i] = to_person(first.answers[i], f"the second look gave no answer: {second.stopped}") | {"moved_up": True}
+        return out
+    for i, (mine, (rule, _)) in enumerate(zip(first.answers, job.rules)):
+        if mine["to_person"] is not None:
             continue
         answer = second.answers[i] | {"model": settings.SECOND.id, "moved_up": True, "first_verdict": mine["verdict"], "first_cause": mine["cause"]}
         if answer["verdict"] == "approve" and "approve" not in (mine["verdict"], rule):

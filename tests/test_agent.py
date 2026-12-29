@@ -14,7 +14,7 @@ from agent import packet, settings
 from agent.causes import CAUSES
 from agent.checks import approval_problem
 from agent.data import BadQuery, open_data, query
-from agent.investigate import Budget, Job, dollars, investigate, most, review, save, tools
+from agent.investigate import Budget, Job, Result, dollars, investigate, most, review, save, settle, tools
 from pipeline import documents
 from pipeline.run import run
 
@@ -317,3 +317,15 @@ def test_the_second_look_cannot_release_a_number_alone(con, tmp_path, monkeypatc
     assert answer["verdict"] == "unclear" and "no answer" in answer["to_person"]  # the first answer doesn't stand
     _, (answer,) = cascade(con, tmp_path, SWITCH, WRONG_UNITS, WRONG_UNITS)
     assert (answer["verdict"], answer["cause"]) == WRONG_UNITS
+
+
+def test_a_second_look_covers_the_whole_case():
+    said = lambda verdict, cause, person=None: {"verdict": verdict, "cause": cause, "to_person": person, "model": "first", "moved_up": False}
+    job = Job("a", None, "a", [{}] * 3, [("data error", "incomplete_drug"), ("data error", "wrong_price"), ("data error", "wrong_price")])
+    first = Result("a", [said("data error", "incomplete_drug"), said("data error", "wrong_drug"), said("unclear", "no_explanation", "not sure")], None, cost=1, calls=1)
+    second = Result("a", [said("data error", "wrong_drug")] * 3, None, cost=2, calls=2)
+    out = settle(job, first, second)
+    assert [(x["cause"], x["moved_up"]) for x in out.answers] == [("wrong_drug", True)] * 2 + [("no_explanation", False)]  # doubtful: still a person
+    assert (out.cost, out.calls) == (3, 3)
+    out = settle(job, first, Result("a", [], "refusal"))
+    assert [x["to_person"] is None for x in out.answers] == [True, False, False] and out.answers[0]["cause"] == "incomplete_drug"

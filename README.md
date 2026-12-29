@@ -4,7 +4,7 @@ Two agents that audit and explain Medicaid drug spending data. The first works o
 
 It covers every drug Illinois Medicaid pays for. No drug is singled out: each report leads with whatever moved most that quarter.
 
-> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The audit agent and its handoff to the insight agent are written. The audit agent has been tried on 8 practice cases with the real model. The Sonnet step is built and tested offline; the full test comes after the practice cases. The insight agent and report page are not built; see [Phases](#phases).
+> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The audit agent and its handoff to the insight agent are written. The audit agent, with its Sonnet step, has been run on the practice half of the test cases with the real models. The final half is still unused, so there is no final score yet. The insight agent and report page are not built; see [Phases](#phases).
 
 ## Why
 
@@ -178,9 +178,9 @@ flowchart LR
 
 Two causes count as the same when one SQL check covers both: impossible values and rows counted twice.
 
-Sonnet gets one try per case. It sees the same case from the start, not what Haiku or the rules said, and its answer goes through the same code checks. **It can't release a number alone:** if neither Haiku nor the rules would approve it, a person decides. If it gives no answer, a person decides too. Code makes these choices, never a model, because a weak model can be sure of a wrong answer.
+Sonnet gets one try per case. The numbers in a case can explain each other, so its answers replace all of Haiku's in that case, except the doubtful ones, which stay with a person. It sees the same case from the start, not what Haiku or the rules said, and its answer goes through the same code checks. **It can't release a number alone:** if neither Haiku nor the rules would approve it, a person decides. If it gives no answer, a person decides too. Code makes these choices, never a model, because a weak model can be sure of a wrong answer.
 
-**Rough cost of a run:** Haiku cost about a quarter of a cent per case on the first 8 practice cases, so a full review of 92 cases should be about $0.25. Sonnet hasn't been measured yet; the estimate is up to $0.30 for 5 cases. Each run also has a spending limit. Cases are reviewed from the largest dollars down, so if the limit is reached, only the smallest are left, and they stay held.
+**Rough cost of a run:** on the practice cases, Haiku cost about a quarter of a cent per case and Sonnet about 4 cents, so a full review of 92 cases should be about $0.25, plus up to about $0.20 for 5 on Sonnet. Each run also has a spending limit. Cases are reviewed from the largest dollars down, so if the limit is reached, only the smallest are left, and they stay held.
 
 The insight agent makes only a few calls per run, on Haiku. Model names and limits are settings. Fine-tuning is not planned.
 
@@ -396,6 +396,8 @@ Bad approvals matter most, because an approved error ends up in the insights. Se
 
 **Insight checks:** every figure is correct, the cited source supports the claim, the story adds something the charts don't show, and the recommendation follows from the evidence.
 
+**Practice result:** on the 14 practice cases, one full run gave no bad approvals and no false alarms, and all 99 cited figures matched. The final answers were right on 10 of 14, and the agent's own answers on 11 of 14, before code sent an approval over $5 million to a person. These cases were used to improve the agent, so this is not its score. One of the misses varies between runs: Avastin was called a data error once and unclear in 11 other tries. In the 3 cases Sonnet looked at, it agreed with Haiku every time.
+
 **Known gap in the checks:** they can miss part of one drug's data going missing. Simulated on 1,484 unflagged Illinois numbers with at least $600,000 the quarter before, a 40% loss is caught 81% of the time and a 30% loss 28%. Losses under $250,000 are never caught. A loss also passes if every row is still there and other states really fell that quarter.
 
 ## Phases
@@ -405,10 +407,11 @@ Bad approvals matter most, because an approved error ends up in the insights. Se
 - [x] **3. Test cases and scoring:** the 28 cases, the demo copy with planted errors, the answer key and the scoring script. The simple rules are scored
 - [ ] **4. Audit agent**
   - [x] The Haiku agent, its code checks and spending limits, tested offline
-  - [x] First try with the real model: 4 practice cases, about a quarter of a cent each
+  - [x] First try with the real model
   - [x] Save its decisions, release approved numbers, and pass causes and evidence to the insight agent
-  - [x] The thin Sonnet layer, tested offline
-  - [ ] Improve the instructions on half of the cases, then score the whole system on the other half
+  - [x] The thin Sonnet layer
+  - [x] Improve the instructions on the practice half of the cases
+  - [ ] Score the whole system on the final half
   - [ ] The human review command
   - [ ] Limited online search
 - [ ] **5. Insight agent and HTML page:** error report, dashboard, story and recommendations
