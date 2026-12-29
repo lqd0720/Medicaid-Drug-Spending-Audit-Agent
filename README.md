@@ -466,9 +466,10 @@ The agent then reviewed the 18 affected cases again, for $0.05:
 - **Q1 2026 passed 90% because a check was wrong, not because someone reviewed more.** Stelara's $8.6 million is no longer flagged.
 - **The units check now holds 121 Illinois numbers instead of 167.** It dropped 64 that are normal for their codes and found 18 that comparing whole drugs had hidden, such as Zubsolv.
 - **"New drug" released four numbers:** Yeztugo, Sephience, Modeyso and Jascayd. Code turned it down for Voyxact, because other states' values are still hidden.
-- **One earlier approval was wrong to rely on.** Vyjuvek had been approved as a change in use, but Illinois reports 3.7 units per prescription and other states 1.2. It waits for a person now.
-- **Humira got less certain.** Reviewed alone, its fall in Q3 2025 was put down to patients moving to Simlandi. Reviewed together with Q2, the agent calls both unclear. Both are over $5 million, so a person decides either way.
-- **The same evidence can get two answers.** The first audit called all of Q2 2026 a data error (part of the state's data is missing). This time, with the same tables, the agent called it unclear. It stays held.
+- **One earlier approval was wrong to rely on.** Vyjuvek had been approved as a change in use, but Illinois reports 3.7 units per prescription and other states 1.2. It waits for a person now, but only because the agent answered differently: code still accepts a reason that doesn't explain why the number was flagged. Only "new drug" has to.
+- **Humira got worse.** It is one of the test cases: its fall in Q3 2025 is patients moving to rivals. The first audit got that right. Reviewed together with Q2, the agent calls both quarters unclear. One run can't show whether grouping, the new instructions or chance caused it. Both are over $5 million, so a person decides either way.
+- **The same evidence can get two answers.** The first audit called all of Q2 2026 a data error (part of the state's data is missing). This time, with the same tables, the agent called it unclear. It stays held, and a person can still call it an error.
+- **Four fewer errors doesn't mean four false alarms fixed.** Two were Stelara. The other two, Avastin and Q2 2026, are now unclear.
 
 **Insight checks:** every figure is correct, the cited source supports the claim, the story adds something the charts don't show, and the recommendation follows from the evidence.
 
