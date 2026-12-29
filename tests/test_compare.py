@@ -121,6 +121,15 @@ def test_the_searches_leave_enough_for_the_others(h, paid, tmp_path, monkeypatch
     assert [v["stopped"] for v in done.values()] == [None, None, "the spending limit was reached"] or done["Sonnet"]["stories"] == []
 
 
+def test_a_refused_story_is_shown_with_its_reason(h):
+    good = tells(handoff.text(h))[1]
+    no_figure = good | {"figures": [f | {"value": "999"} for f in good["figures"]]}
+    shown = compare.refused(h, [good | {"problems": ["the why types a number"]}, no_figure | {"problems": ["f1 is wrong"]}])
+    assert [s["title"] for s in shown] == [good["title"]]
+    page = compare.page(h, {"A": {"stories": [], "refused": shown}, "B": {"stories": [insight.card(h, good)], "refused": []}})
+    assert page.count("Refused by code") == 1 and "<li>the why types a number</li>" in page
+
+
 def test_a_paused_search_goes_on(h, paid, tmp_path):
     paid.unfinished = True
     facts, _ = web.research(anthropic.Anthropic(), h, Budget(5.0), tmp_path, ["Zepbound"])
