@@ -10,6 +10,18 @@ from .settings import HUMAN_OVER
 
 MIN_STATES = 5  # other states that must confirm that a new drug is real
 
+# The SQL checks each cause can explain. A number held for anything else as well goes to a person: more patients, for
+# example, don't explain more units for each of them. Nothing explains hidden values, because nobody can see them.
+EXPLAINS = {
+    "price_change": {"spend_change", "price_change"},
+    "switched_drug": {"spend_change", "spend_from_nothing", "missing_row"},
+    "coverage_change": {"spend_change", "spend_from_nothing", "missing_row"},
+    "left_market": {"spend_change", "missing_row"},
+    "use_change": {"spend_change"},
+    "earlier_quarter_wrong": {"spend_change", "spend_from_nothing", "missing_row", "price_change"},
+    "new_drug": {"spend_change", "spend_from_nothing"},
+}
+
 
 def as_number(text) -> float | None:
     try:
@@ -208,8 +220,6 @@ def cause_problem(con, number: Number, finding: dict) -> str | None:
     elif cause == "new_drug":
         if not now["is_new"]:
             return f"a state first reported it in {now['first_reported']}, so it isn't new" if now["first_reported"] > "2024-Q1" else "it isn't new"
-        if odd := raised - {"spend_change", "spend_from_nothing", "hidden_rows"}:
-            return f"being new doesn't explain why the checks flagged it ({', '.join(sorted(odd))})"
         # A hidden row stands for at most 10 prescriptions
         if now["prescriptions"] <= (before.get("prescriptions") or 0) + 10 * (before.get("hidden_rows") or 0):
             return "its use didn't grow"
@@ -225,6 +235,8 @@ def cause_problem(con, number: Number, finding: dict) -> str | None:
         if not (earlier and spend_before is not None and abs(spend / earlier - 1) <= 0.25
                 and min(abs(spend_before / earlier - 1), abs(spend_before / spend - 1)) > 0.3):
             return "this quarter doesn't match the one before last"
+    if left := raised - EXPLAINS[cause]:
+        return f"the reason doesn't explain everything the checks flagged ({', '.join(sorted(left)).replace('_', ' ')})"
     return None
 
 

@@ -3,7 +3,8 @@
 It takes, largest first: any whole quarter that is held, the held numbers of the newest other quarter, and
 held numbers from the year before that belong to the drugs that moved most. A number that already has a
 valid decision is skipped, so running it again on the same data costs nothing. --again reviews what the
-agent decided about a drug once more; it never touches a person's decision.
+agent decided about a drug once more; it never touches a person's decision. Every run also puts the agent's
+earlier approvals through the code checks again, for free.
 
 All the held quarters of one drug are one case, because they often have one story.
 """
@@ -21,8 +22,10 @@ from pipeline.load import connect
 from pipeline.run import run_dbt
 
 from . import rules, settings
+from .checks import approval_problem
 from .data import open_data
 from .investigate import Budget, Job, Result, estimate, review
+from .packet import Number
 
 WHOLE_STATE = """select md5(string_agg(fingerprint, '' order by drug)) from number_status where state = ? and quarter = ?"""
 
@@ -67,6 +70,16 @@ def to_review(con, quarter: str, again: list[str] = []) -> list[dict]:
     return whole + [dict(zip(("drug", "quarter", "fingerprint"), r)) for r in rows]
 
 
+def outdated(con, data) -> list[tuple[int, str]]:
+    """The agent's approvals that no longer pass the code checks, because a check became stricter: the row and why."""
+    found = con.execute("""select d.rowid, d.drug, d.quarter, d.cause, d.other_drug, d.notices from number_status s join ops.decisions d using (state, drug, quarter, fingerprint)
+        where s.state = ? and s.decided_by = 'agent' and s.verdict = 'approve' and d.decided_by = 'agent'
+        qualify row_number() over (partition by d.drug, d.quarter order by d.decided_at desc) = 1""", [FOCUS_STATE]).fetchall()
+    said = ((row, Number("n1", drug, quarter), {"cause": cause, "other_drug": other, "notices": json.loads(notices)})
+            for row, drug, quarter, cause, other, notices in found)
+    return [(row, why) for row, number, finding in said if (why := approval_problem(data, number, finding))]
+
+
 def by_drug(numbers: list[dict], said: list[tuple]) -> list[tuple[list[dict], list[tuple]]]:
     """One case per drug, its quarters in order. A whole quarter is a case of its own. said: what the simple rules say."""
     cases = {}
@@ -104,18 +117,24 @@ def run(data_dir: Path, limit: float, dry_run: bool = False, quarter: str | None
             print(f"STOPPED: the agent has no decision to review again for {', '.join(sorted(missing))}", file=sys.stderr)
             return 1
         said = [rules.answer(con, n["drug"], n["quarter"]) for n in numbers]
+        data = open_data(db)
+        old = outdated(con, data)
     marks = {(n["drug"], n["quarter"]): n.pop("fingerprint") for n in numbers}
-    data = open_data(db)
     jobs = [Job(f"c{i:03d}", data, f"c{i:03d}", ns, rs) for i, (ns, rs) in enumerate(by_drug(numbers, said), 1)]
     if dry_run:
         for job in jobs:
             print(f"  {job.numbers[0]['drug'] or 'All drugs'}: {', '.join(n['quarter'] for n in job.numbers)}")
+        print(f"{len(old)} earlier approvals no longer pass the code checks and go to a person")
         print(f"{quarter}: {len(jobs)} cases to review with {len(numbers)} numbers, {estimate(jobs, True)}")
         return 0
 
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
     with connect(data_dir) as con:
         con.execute("insert into ops.audits by name select ? as run_id, ? as quarter, now() as started_at, 'running' as status, ? as model", [run_id, quarter, f"{settings.FIRST.id}, {settings.SECOND.id}"])
+        for row, why in old:  # a new decision, so the old one stays on record
+            drug, q = con.execute("""insert into ops.decisions by name select * replace (now() as decided_at, 'unclear' as verdict, 'no_explanation' as cause,
+                ? as to_person, ? as run_id) from ops.decisions where rowid = ? returning drug, quarter""", [why, run_id, row]).fetchone()
+            print(f"  {drug}, {q}: approved before, now for a person: {why}")
     budget, left, broken = Budget(limit), [], []
 
     def done(job: Job, r: Result) -> None:

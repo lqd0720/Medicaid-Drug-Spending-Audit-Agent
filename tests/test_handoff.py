@@ -17,6 +17,7 @@ from test_flags import OZEMPIC, WEGOVY, ZEPBOUND, pick, scale
 
 from agent import handoff, settings
 from agent import run as audit
+from agent.checks import EXPLAINS
 from agent.data import open_data
 from evaluation.build import copy_data
 from pipeline import documents
@@ -300,3 +301,18 @@ def test_one_drug_is_one_case_and_can_be_reviewed_again(cms, model):
     assert audit.run(cms.dir, 1.0, again=["Zepbound"]) == 0 and prompts == [held[1:]]  # only what the agent decided
     assert status(cms, *held[0]) == ("approved", None, "person")
     assert audit.run(cms.dir, 1.0, again=["Nothing"]) == 1 and len(prompts) == 1
+
+
+def test_a_stricter_check_also_reaches_earlier_approvals(cms, model, monkeypatch):
+    assert audit.run(cms.dir, 1.0) == 0
+    calls, held = model.asked, status(cms, "Ozempic")
+    assert status(cms, "Wegovy", "2026-Q1") == ("approved", None, "agent")
+    assert audit.run(cms.dir, 1.0) == 0 and status(cms, "Wegovy", "2026-Q1")[0] == "approved"  # nothing changed
+    monkeypatch.setitem(EXPLAINS, "coverage_change", set())
+    assert audit.run(cms.dir, 1.0) == 0 and model.asked == calls  # code alone: nothing is paid for
+    assert status(cms, "Wegovy", "2026-Q1") == ("held", "needs a person", "agent") and status(cms, "Ozempic") == held
+    person(cms, "Wegovy", "2026-Q1", "approve", "coverage_change")
+    count = lambda: duckdb.connect(str(cms.dir / "audit.duckdb"), read_only=True).execute("select count(*) from ops.decisions").fetchone()
+    before = count()
+    assert audit.run(cms.dir, 1.0) == 0 and count() == before  # a person's approval is not checked again
+    assert status(cms, "Wegovy", "2026-Q1") == ("approved", None, "person")

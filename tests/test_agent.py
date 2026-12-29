@@ -12,7 +12,7 @@ from test_flags import OZEMPIC, WEGOVY, ZEPBOUND, pick, scale
 
 from agent import packet, settings
 from agent.causes import CAUSES
-from agent.checks import approval_problem
+from agent.checks import EXPLAINS, approval_problem
 from agent.data import BadQuery, open_data, query
 from agent.investigate import Budget, Job, Result, dollars, investigate, most, review, save, settle, tools
 from pipeline import documents
@@ -352,7 +352,21 @@ def test_a_new_drug_must_be_new_and_growing_everywhere(folder):
     assert "didn't grow" in outcome(before=90) and "didn't grow" in outcome(before=None, hidden=9)  # 9 hidden rows can hold 90
     assert "five other states" in outcome(others=4) and "five other states" in outcome(others_before=50)
     assert "cost" in outcome(cost=1300) and "cost" in outcome(cost=700)
-    assert "price_vs_nadac" in outcome(check="price_vs_nadac")
+    assert "price vs nadac" in outcome(check="price_vs_nadac")
+
+
+def test_an_approval_must_explain_every_check(folder):
+    """Vyjuvek's pattern: more patients explain more spending, but not more units for each of them."""
+    assert set(EXPLAINS) == set(CAUSES["approve"])
+    con = open_data(folder / "audit.duckdb")
+    flag = lambda check: con.execute("insert into checks by name select 'Zepbound' as drug, '2025-Q3' as quarter, ? as check_name", [check])
+    flag("spend_change")
+    assert approve(con, CUT, "price_change") is None
+    for check in ("units_per_prescription", "hidden_rows"):
+        flag(check)
+        assert check.replace("_", " ") in approve(con, CUT, "price_change")
+        con.execute("delete from checks where check_name = ? and drug = 'Zepbound'", [check])
+    assert approve(con, CUT, "price_change") is None
 
 
 def test_bad_evidence_on_one_number_does_not_hold_back_the_others(con):
