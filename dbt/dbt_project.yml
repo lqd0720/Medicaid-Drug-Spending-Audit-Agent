@@ -15,13 +15,15 @@ vars:
   # Limits for the SQL checks. Starting guesses: tune them on real flags.
   min_dollars: 250000        # smaller amounts don't affect the picture, so the checks skip them
   min_peers: 10              # rely on the typical state only if this many states report the drug
+  min_code_states: 5         # know a drug code's usual units per prescription only from this many states
+  new_drug_months: 12        # a drug is new if no state reported it before this
   spend_change: 0.5          # spend moved more than 50% from last quarter...
   state_spend_share: 0.005   # ...or by 0.5% of everything the state spends on drugs
   spend_change_vs_peers: 0.3 # ...or by more than 30%, and 30 points more or less than in the typical state
   price_change: 0.15         # same-product price moved more than 15%, and 15 points more than elsewhere
   price_vs_nadac: 0.25       # price is over 25% from the national average cost and from the typical state
   cost_per_rx_times: 3       # a prescription costs 3 times more, or less, than in the typical state
-  units_per_rx: 0.4          # units per prescription is 40% away from the typical state
+  units_per_rx: 0.4          # units per prescription is 40% away from the typical state's for the same drug codes
   hidden_share_change: 0.3   # share of hidden rows rose 30 points while spending fell
   revision_change: 0.1       # CMS revised the number by more than 10%
   state_rx_change: 0.15      # a state's prescriptions (all drugs) rose or fell more than 15%

@@ -65,13 +65,14 @@ def by_payment_type(columns: str) -> str:
 
 def history(con, case: Case, drug: str, ids: tuple[str, ...]) -> None:
     add(con, case, f"{drug} in Illinois, every quarter. typical_ columns are the middle state of all states. "
+        "typical_units_per_prescription is what other states have for the same drug codes, in Illinois's mix. "
         "price_change compares the same products. price_vs_national is 1 when Illinois pays the national average cost", f"""
         with typical as (
             select quarter, median(spend_change_pct) as spend_change, median(price_change_pct) as price_change,
-                median(units_per_prescription) as units_rx, median(price_vs_national) as price_nat
+                median(price_vs_national) as price_nat
             from drug_quarters where drug = {quote(drug)} group by quarter)
         select quarter, round(spend / 1e6, 3) as spend_millions, prescriptions, units_per_prescription,
-            round(units_rx, 2) as typical_units_per_prescription, price_per_unit, price_change_pct,
+            typical_units_per_prescription, price_per_unit, price_change_pct,
             round(price_change, 1) as typical_price_change_pct, price_vs_national, round(price_nat, 3) as typical_price_vs_national,
             spend_change_pct, round(spend_change, 1) as typical_spend_change_pct, row_count, hidden_rows
         from drug_quarters join typical using (quarter)
@@ -92,6 +93,7 @@ def codes(con, case: Case, n: Number, back: int = 1) -> None:
         return (f"case when count(*) {there} = 0 then 'no row' when count(*) {seen} = 0 then max(status) {there} "
                 f"else ({value.format(seen=seen)})::varchar end")
     rx, dollars, price = "sum(prescriptions) {seen}", "round(sum(spend) {seen} / 1000, 1)", "round(max(price_per_unit) {seen}, 4)"
+    per_rx = "round(sum(units) {seen} / nullif(sum(prescriptions) {seen}, 0), 2)"
     add(con, case, f"The rows behind {n.id} ({n.drug}, {n.quarter}), largest first: one drug code and payment type each. "
         f"before is {before}, after is {after}, spend is in thousands of dollars. rows_now above 1 means the row is repeated. "
         "states columns count the states that reported the code", f"""
@@ -104,6 +106,8 @@ def codes(con, case: Case, n: Number, back: int = 1) -> None:
             {cell(dollars, before)} as spend_before, {cell(dollars, n.quarter)} as spend_now, {cell(dollars, after)} as spend_after,
             {cell(price, before)} as price_before, {cell(price, n.quarter)} as price_now,
             max(national_price) filter (quarter = '{before}') as national_price_before, max(national_price) filter (quarter = '{n.quarter}') as national_price_now,
+            {cell(per_rx, n.quarter)} as units_per_prescription_now,
+            (select max(typical_units_per_prescription) from code_states s where s.drug_code = r.drug_code and s.quarter = '{n.quarter}') as typical_units_per_prescription,
             count(*) filter (quarter = '{n.quarter}') as rows_now,
             (select coalesce(max(states_reporting), 0) from code_states s where s.drug_code = r.drug_code and s.quarter = '{before}') as states_before,
             (select coalesce(max(states_reporting), 0) from code_states s where s.drug_code = r.drug_code and s.quarter = '{n.quarter}') as states_now
@@ -139,12 +143,13 @@ def others(con, case: Case, n: Number, back: int = 1) -> None:
 
 
 def states(con, case: Case, n: Number) -> None:
-    add(con, case, f"{n.drug} in the other states around {n.quarter}: how many reported it, and how many saw a sharp move", f"""
+    add(con, case, f"{n.drug} in the other states around {n.quarter}: how many reported it, and how many saw a sharp move. "
+        "first_reported is when any state first had a row for it; the files start in 2024-Q1", f"""
         select quarter, count(*) filter (prescriptions > 0) as states_reporting,
             count(*) filter (spend_change_pct < -30) as states_down_over_30_pct, count(*) filter (spend_change_pct > 30) as states_up_over_30_pct,
             round(median(prescriptions_change_pct), 1) as middle_prescriptions_change_pct,
             count(*) filter (price_change_pct < -15) as states_price_down_over_15_pct, count(*) filter (price_change_pct > 15) as states_price_up_over_15_pct,
-            round(median(cost_per_prescription), 2) as middle_cost_per_prescription
+            round(median(cost_per_prescription), 2) as middle_cost_per_prescription, max(first_reported) as first_reported
         from drug_quarters where drug = {quote(n.drug)} and state <> '{STATE}'
             and quarter between '{shift(n.quarter, -2)}' and '{shift(n.quarter, 1)}' group by quarter order by quarter""", (n.id,))
 
@@ -173,9 +178,10 @@ def versions(con, case: Case, drug: str, ids: tuple[str, ...]) -> None:
 
 
 def drug_list(con, case: Case, drug: str, ids: tuple[str, ...]) -> None:
-    add(con, case, f"{drug} on Illinois's Preferred Drug List. The saved lists start in March 2025, so an earlier start is unknown", f"""
-        select 'd' || row_number() over (order by first_listed, form, status) as row, form, status, note, first_listed, last_listed, since_first_saved_list
-        from drug_list where drug = {quote(drug)} order by first_listed, form, status""", ids, limit=8)
+    add(con, case, f"{drug} on Illinois's Preferred Drug List. What was on the first saved list may have started long before it", f"""
+        select 'd' || row_number() over (order by first_listed, form, status) as row, form, status, note,
+            case when since_first_saved_list then 'already on the first saved list, ' else '' end || first_listed as first_listed, last_listed
+        from drug_list where drug = {quote(drug)} order by drug_list.first_listed, form, status""", ids, limit=8)
 
 
 def checks(con, case: Case) -> None:
@@ -184,7 +190,7 @@ def checks(con, case: Case) -> None:
     if where:
         add(con, case, "Why SQL checks flagged this drug, in this quarter and the ones beside it", f"""
             select 'c' || row_number() over (order by drug, quarter, check_name) as row, drug, quarter, check_name, reason
-            from checks where {where} order by drug, quarter, check_name""", tuple(n.id for n in case.numbers), limit=24)
+            from checks where {where} order by drug, quarter, check_name""", tuple(n.id for n in case.numbers), limit=60)
 
 
 def notices(con, case: Case) -> None:

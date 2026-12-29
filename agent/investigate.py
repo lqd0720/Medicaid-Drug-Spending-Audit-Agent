@@ -81,10 +81,11 @@ def tools(notices: bool) -> list[dict]:
         {"name": "run_sql", "description": "Run one DuckDB SELECT when the tables leave a question open. Returns up to 40 rows as a new table "
             "you can cite. Name computed columns with AS, and make the first column a unique label. Tables: "
             "drug_quarters (every state: state, drug, drug_type, quarter, spend, units, prescriptions, price_per_unit, units_per_prescription, "
-            "cost_per_prescription, price_vs_national, row_count, hidden_rows, spend_change_pct, prescriptions_change_pct, price_change_pct, enrollment); "
+            "cost_per_prescription, price_vs_national, row_count, hidden_rows, spend_change_pct, prescriptions_change_pct, price_change_pct, enrollment, typical_units_per_prescription, first_reported); "
             "illinois_rows (drug, drug_code, payment_type, quarter, status, units, prescriptions, spend, price_per_unit, national_price, file_version); "
-            "state_totals (state, payment_type, quarter, row_count, hidden_rows, prescriptions, spend); code_states (drug_code, quarter, states_reporting); "
-            "drug_list (drug, listed_name, form, status, note, first_listed, last_listed). State is a code such as 'IL', quarter is text such as '2025-Q3', spend is in dollars.",
+            "state_totals (state, payment_type, quarter, row_count, hidden_rows, prescriptions, spend); "
+            "code_states (drug_code, quarter, states_reporting, typical_units_per_prescription); "
+            "drug_list (drug, listed_name, form, status, note, first_listed, last_listed, since_first_saved_list: if true, the start is unknown). State is a code such as 'IL', quarter is text such as '2025-Q3', spend is in dollars.",
          "strict": True, "input_schema": record(sql=text(), why=text(description="The question this answers"))}]
     if notices:
         out += [
@@ -136,17 +137,23 @@ def use_tool(con, case: packet.Case, name: str, given: dict) -> tuple[str, bool]
     return f"There is no tool called {name}.", True
 
 
-def decide(con, case: packet.Case, findings: list[dict]) -> list[dict]:
-    """Turn checked findings into final answers. Doubtful ones become unclear, which means a person."""
+def decide(con, case: packet.Case, findings: list[dict], bad: dict[str, list[str]]) -> list[dict]:
+    """Turn checked findings into final answers. Doubtful ones become unclear, which means a person.
+
+    bad: the numbers whose evidence didn't hold up, with what was wrong. Theirs doesn't count as an answer.
+    """
     out = []
     for n in case.numbers:
         f = next(x for x in findings if x["number"] == n.id)
         why = "the agent isn't sure" if f["verdict"] == "unclear" else None
         if f["verdict"] == "approve":
             why = approval_problem(con, n, f)
+        said = f["verdict"], f["cause"]
+        if n.id in bad:
+            why, said = "its evidence didn't hold up: " + "; ".join(bad[n.id]), ("unclear", "no_explanation")
         out.append({"drug": n.drug, "quarter": n.quarter,
                     "verdict": "unclear" if why else f["verdict"], "cause": "no_explanation" if why else f["cause"], "to_person": why,
-                    "agent_verdict": f["verdict"], "agent_cause": f["cause"], "explanation": f["explanation"], "other_drug": f["other_drug"],
+                    "agent_verdict": said[0], "agent_cause": said[1], "explanation": f["explanation"], "other_drug": f["other_drug"],
                     "official": official(con, n, f), "notices": f.get("notices", []),
                     # A table of the agent's own has a title in its own words, so only the code's titles are kept
                     "evidence": [{"table": case.tables[e["table"]].title if e["table"].startswith("T") else "a query of the agent's own",
@@ -208,10 +215,12 @@ def investigate(client, con, case_id: str, numbers: list[dict], budget: Budget, 
                 if call.name == "submit_findings":
                     findings = copy.deepcopy(call.input["findings"])  # the checks add to it; the message must stay as sent
                     problems = form_problems(case, findings)
-                    problems += [f"{f['number']}: {p}" for f in findings for p in evidence_problems(con, case, f)]
-                    if not problems:
-                        result.answers = decide(con, case, findings)
+                    bad = {f["number"]: found for f in findings if (found := evidence_problems(con, case, f))}
+                    # After one correction, a number that still has bad evidence doesn't hold back the others in the case
+                    if not problems and (not bad or corrected and len(bad) < len(findings)):
+                        result.answers = decide(con, case, findings, bad)
                         return result
+                    problems += [f"{number}: {p}" for number, found in bad.items() for p in found]
                     if corrected:
                         result.stopped = "its evidence didn't hold up: " + "; ".join(problems)
                         return result

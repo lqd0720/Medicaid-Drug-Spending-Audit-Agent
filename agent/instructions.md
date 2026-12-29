@@ -28,6 +28,11 @@ Read the tables first. They usually hold the answer. Name at least two explanati
 - **Where did it go?** Another drug gaining the same prescriptions suggests patients switched. Another drug gaining the same dollars suggests a filing mistake: then the cause is `wrong_drug` for both drugs, the one that lost them too.
 - **Is there more than one cause?** A real change and an error can happen in the same quarter. If part of the number is wrong, the number is wrong.
 
+Two rules for choosing:
+
+- Several numbers can be quarters of one drug. If the same thing makes them odd, give them the same verdict and cause.
+- A new drug can take patients from an older one. If its brand, generic or rival is losing those prescriptions, the cause is `switched_drug`, not `new_drug`.
+
 A number that has been odd in every quarter, or that jumps without a pattern, and that nothing else explains, is unclear.
 
 # Causes

@@ -256,3 +256,61 @@ def test_an_odd_price_is_held_when_few_states_use_the_drug(cms):
     with duckdb.connect(str(cms.dir / "audit.duckdb"), read_only=True) as con:
         assert causes(con, "IL", "2026-Q2") == {("Zepbound", "price_change"): "data error",
                                                 ("Zepbound", "price_vs_nadac"): "data error"}
+
+
+def second_dose(cms, units):
+    """A second code of Wegovy with other units per prescription, at the same cost per prescription."""
+    dose = "00169452499"
+    for year in ("sdud_2024", "sdud_2025", "sdud_2026"):
+        for r in [r for r in cms.rows[year] if r[2] == WEGOVY]:
+            cms.rows[year].append([dose if i == 2 else "99" if i == 5 else f"{float(v) * units:.3f}" if i == 10 else v for i, v in enumerate(r)])
+    product = next(list(r) for r in cms.rows["drug_products"] if r[3] == WEGOVY)
+    product[3] = dose
+    cms.rows["drug_products"].append(product)
+    return dose
+
+
+def test_units_are_compared_for_the_same_drug_code(cms):
+    """Stelara's pattern: Illinois uses more of a code that is counted in small units, which is not an error."""
+    dose = second_dose(cms, units=30)
+    for name in ("sdud_2024", "sdud_2025", "sdud_2026"):
+        for r in cms.rows[name]:
+            if (r[1], r[2]) == ("IL", dose):
+                scale(r, volume=5)
+    wrong = pick(cms.rows["sdud_2025"], "AZ", "2", dose)
+    wrong[10] = f"{float(wrong[10]) * 10:.3f}"
+    cms.publish()
+    run(cms.dir, download=False)
+    with duckdb.connect(str(cms.dir / "audit.duckdb"), read_only=True) as con:
+        own, typical, whole = con.execute("""select units_per_prescription, peer_units_per_prescription,
+            (select median(units_per_prescription) from metrics_state_drug_quarter b where b.drug = a.drug and b.quarter = a.quarter)
+            from metrics_state_drug_quarter a where state = 'IL' and drug = 'Wegovy' and quarter = '2025-Q2'""").fetchone()
+        assert own == pytest.approx(typical) and own / whole > 1.5  # comparing whole drugs would flag it
+        assert con.execute("select state, quarter from flags where check_name = 'units_per_prescription'").fetchall() == [("AZ", "2025-Q2")]
+
+
+def test_a_code_few_states_report_is_compared_as_a_whole_drug(cms):
+    dose = second_dose(cms, units=30)
+    for name in ("sdud_2024", "sdud_2025", "sdud_2026"):
+        cms.rows[name] = [r for r in cms.rows[name] if r[2] != dose or r[1] in ("IL", "KS", "XX")]
+    cms.publish()
+    run(cms.dir, download=False)
+    with duckdb.connect(str(cms.dir / "audit.duckdb"), read_only=True) as con:
+        states = {s for s, in con.execute("select distinct state from flags where check_name = 'units_per_prescription'").fetchall()}
+        assert states == {"IL", "KS"}  # two states can't show what is normal
+
+
+def test_a_drug_is_new_only_if_no_state_had_it_before(cms):
+    """Zepbound is first reported in 2025-Q3, with hidden values. Ozempic was only hidden at first."""
+    for name in ("sdud_2024", "sdud_2025"):
+        cms.rows[name] = [r for r in cms.rows[name] if r[2] != ZEPBOUND or (name, r[7]) in (("sdud_2025", "3"), ("sdud_2025", "4"))]
+    for r in [*cms.rows["sdud_2024"], *cms.rows["sdud_2025"]]:
+        if (r[2], r[6], r[7]) in ((ZEPBOUND, "2025", "3"), (OZEMPIC, "2024", "1")):
+            r[8], r[10:] = "true", [""] * 5
+    cms.publish()
+    run(cms.dir, download=False)
+    with duckdb.connect(str(cms.dir / "audit.duckdb"), read_only=True) as con:
+        found = con.execute("select drug, quarter, check_name, rule_code from flags where state = 'IL' order by drug").fetchall()
+        assert found == [("Ozempic", "2024-Q2", "spend_from_nothing", "no_explanation"), ("Zepbound", "2025-Q4", "spend_from_nothing", "new_drug")]
+        new = con.execute("select drug, min(quarter), max(quarter) from metrics_state_drug_quarter where is_new group by 1").fetchall()
+        assert new == [("Zepbound", "2025-Q3", "2026-Q2")]

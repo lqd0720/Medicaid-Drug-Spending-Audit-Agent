@@ -17,7 +17,7 @@ from test_flags import OZEMPIC, WEGOVY, ZEPBOUND, pick, scale
 
 from agent import handoff, settings
 from agent import run as audit
-from agent.data import VALUES, open_data
+from agent.data import open_data
 from evaluation.build import copy_data
 from pipeline import documents
 from pipeline.load import connect
@@ -94,10 +94,11 @@ def model(monkeypatch):
         if Model.status != 200:
             return httpx2.Response(Model.status, json={"type": "error", "error": {"type": "x", "message": "x"}})
         prompt = json.loads(request.content)["messages"][0]["content"]
-        found = {"number": "n1", "other_drug": "", "explanation": f"Spending was {SECRET}", **Model.decide(prompt)}
+        said = Model.decide(prompt)
+        found = [{"number": f"n{i}", "other_drug": "", "explanation": f"Spending was {SECRET}", **x} for i, x in enumerate(said if isinstance(said, list) else [said], 1)]
         return httpx2.Response(200, json={
             "id": "m", "type": "message", "role": "assistant", "model": json.loads(request.content)["model"], "stop_reason": "tool_use", "stop_sequence": None,
-            "content": [use("submit_findings", findings=[found])], "usage": {"input_tokens": 1000, "output_tokens": 100}})
+            "content": [use("submit_findings", findings=found)], "usage": {"input_tokens": 1000, "output_tokens": 100}})
 
     client = anthropic.Anthropic(api_key="test", max_retries=0, base_url="http://offline.test",
                                  http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(answer)))
@@ -240,8 +241,11 @@ def test_every_held_illinois_number_is_blank_for_the_insight_agent(cms):
     with duckdb.connect(str(cms.dir / "audit.duckdb"), read_only=True) as con:
         held = con.execute("select drug, quarter from number_status where state = 'IL' and status = 'held'").fetchall()
     assert len(held) >= 3
+    # Every column but these, so a new one can't be forgotten
+    known = {"state", "drug", "drug_type", "quarter", "enrollment", "first_reported", "is_new"}
+    values = [c for c, *_ in masked.execute("describe drug_quarters").fetchall() if c not in known]
     for drug, quarter in held:
-        for table, columns, where in (("drug_quarters", VALUES, "state = 'IL' and"), ("illinois_rows", ("units", "prescriptions", "spend", "price_per_unit"), "")):
+        for table, columns, where in (("drug_quarters", values, "state = 'IL' and"), ("illinois_rows", ("units", "prescriptions", "spend", "price_per_unit"), "")):
             shown, = masked.execute(f"select count(coalesce({', '.join(f'{c}::varchar' for c in columns)})) from {table} where {where} drug = ? and quarter = ?", [drug, quarter]).fetchone()
             assert shown == 0, (table, drug, quarter)
 
@@ -268,3 +272,31 @@ def test_an_official_source_always_comes_along(cms):
         r = handoff.reason(con, None, released)
     assert [(x["since"], x["url"]) for x in r["drug_list"]] == [("2026-01-01", "https://illinois.gov/list")]
     assert r["other_drug"] is None and r["notices"] == []  # neither belongs to this cause and drug
+
+
+def test_one_drug_is_one_case_and_can_be_reviewed_again(cms, model):
+    prompts = []
+
+    def every_number(prompt):
+        prompts.append(re.findall(r"^- n\d: (.+), (\d{4}-Q\d)$", prompt, re.M))
+        return [{"verdict": "data error", "cause": "wrong_price", "notices": [], "evidence": [
+            {"table": t, "row": q, "column": c, "value": v, "shows": "x"} for t, c, v in cells(prompt, q)]} for _, q in prompts[-1]]
+
+    def cells(prompt, quarter):
+        lines = prompt.split("## T1.")[1].split("\n")
+        shown = dict(zip(lines[1].split(" | "), next(x for x in lines if x.startswith(quarter)).split(" | ")))
+        return [("T1", c, shown[c]) for c in ("spend_millions", "row_count")]
+
+    model.decide = staticmethod(every_number)
+    held = [("Zepbound", "2025-Q4"), ("Zepbound", "2026-Q1")]
+    assert [status(cms, *n)[1] for n in held] == ["not reviewed"] * 2
+    assert audit.run(cms.dir, 1.0) == 0
+    assert held in prompts and len({tuple(p) for p in prompts}) == len({p[0][0] for p in prompts})  # one case per drug, quarters in order
+    assert [status(cms, *n) for n in held] == [("held", "data error", "agent")] * 2
+
+    person(cms, *held[0], "approve", "use_change")
+    prompts.clear()
+    assert audit.run(cms.dir, 1.0) == 0 and prompts == []       # decided numbers are not paid for twice
+    assert audit.run(cms.dir, 1.0, again=["Zepbound"]) == 0 and prompts == [held[1:]]  # only what the agent decided
+    assert status(cms, *held[0]) == ("approved", None, "person")
+    assert audit.run(cms.dir, 1.0, again=["Nothing"]) == 1 and len(prompts) == 1

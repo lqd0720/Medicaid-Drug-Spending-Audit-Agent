@@ -334,3 +334,40 @@ def test_a_large_number_still_shows_what_is_wrong_with_its_cause(con, monkeypatc
     monkeypatch.setattr("agent.checks.HUMAN_OVER", 0)
     assert "a person approves it" in approve(con, CUT, "price_change")  # everything else holds
     assert "drug list" in approve(con, CUT, "coverage_change")
+
+
+def test_a_new_drug_must_be_new_and_growing_everywhere(folder):
+    def outcome(new=True, before=40, hidden=0, others=8, others_before=20, cost=1000, check="spend_from_nothing"):
+        con = open_data(folder / "audit.duckdb")
+        for state in ["IL", *(f"S{i}" for i in range(others))]:
+            mine = state == "IL"
+            for quarter, rx in (("2025-Q1", before if mine else others_before), ("2025-Q2", 90 if mine else 50)):
+                con.execute("""insert into drug_quarters by name select ? as state, 'Newone' as drug, ? as quarter, ? as prescriptions, ? as spend, ? as cost_per_prescription,
+                    ? as hidden_rows, '2025-Q1' as first_reported, ? as is_new""", [state, quarter, rx, 1e5, cost if mine else 1000, hidden, new])
+        con.execute("insert into checks by name select 'Newone' as drug, '2025-Q2' as quarter, ? as check_name", [check])
+        return approve(con, {"drug": "Newone", "quarter": "2025-Q2"}, "new_drug")
+
+    assert outcome() is None and outcome(before=None, hidden=1) is None
+    assert "isn't new" in outcome(new=False)
+    assert "didn't grow" in outcome(before=90) and "didn't grow" in outcome(before=None, hidden=9)  # 9 hidden rows can hold 90
+    assert "five other states" in outcome(others=4) and "five other states" in outcome(others_before=50)
+    assert "cost" in outcome(cost=1300) and "cost" in outcome(cost=700)
+    assert "price_vs_nadac" in outcome(check="price_vs_nadac")
+
+
+def test_bad_evidence_on_one_number_does_not_hold_back_the_others(con):
+    good, bad = finding(), finding(number="n2", evidence=[])
+    result, service = ask(con, ("tool_use", use("submit_findings", findings=[good, bad])), numbers=[WRONG[0], CUT])
+    one, two = result.answers
+    assert (one["verdict"], one["cause"], one["to_person"]) == ("data error", "wrong_price", None) and result.calls == 2
+    assert (two["verdict"], two["agent_verdict"]) == ("unclear", "unclear") and "didn't hold up" in two["to_person"]
+
+
+def test_the_first_saved_drug_list_is_not_shown_as_a_change(folder):
+    con = open_data(folder / "audit.duckdb")
+    con.execute("""insert into drug_list by name select 'Wegovy' as drug, unnest(['SOLN', 'TAB']) as form, 'preferred' as status,
+        unnest([date '2026-01-01', date '2025-03-13']) as first_listed, date '2026-10-20' as last_listed, unnest([false, true]) as since_first_saved_list""")
+    case = packet.Case("c", [])
+    packet.drug_list(con, case, "Wegovy", ())
+    table, = case.tables.values()
+    assert [r[table.columns.index("first_listed")] for r in table.rows] == ["already on the first saved list, 2025-03-13", "2026-01-01"]

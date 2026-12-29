@@ -22,7 +22,9 @@ TABLES = {
             round(cost_per_prescription, 2) as cost_per_prescription, round(price_vs_nadac, 3) as price_vs_national,
             row_count, hidden_rows, {PCT.format('spend_change_pct')} as spend_change_pct,
             {PCT.format('prescriptions_change_pct')} as prescriptions_change_pct,
-            {PCT.format('price_change_pct')} as price_change_pct, enrollment
+            {PCT.format('price_change_pct')} as price_change_pct, enrollment,
+            round(peer_units_per_prescription, 2) as typical_units_per_prescription,
+            {QUARTER.format('first_reported')} as first_reported, is_new
         from audit.main.metrics_state_drug_quarter""",
     "illinois_rows": f"""
         select d.drug, s.ndc as drug_code, case s.utilization_type when 'MCOU' then 'managed care' else 'fee-for-service' end as payment_type,
@@ -39,8 +41,9 @@ TABLES = {
             sum(prescriptions) as prescriptions, sum(spend)::double as spend
         from audit.main.stg_sdud where version_recency = 1 group by all""",
     "code_states": f"""
-        select ndc as drug_code, {QUARTER.format('quarter_start')} as quarter, count(distinct state) as states_reporting
-        from audit.main.stg_sdud where version_recency = 1
+        select ndc as drug_code, {QUARTER.format('quarter_start')} as quarter, count(distinct state) as states_reporting,
+            round(max(u.typical_units_per_prescription), 2) as typical_units_per_prescription
+        from audit.main.stg_sdud left join audit.main.int_code_units u using (ndc, quarter_start) where version_recency = 1
             and ndc in (select ndc from audit.main.int_drugs where drug <> 'All other drugs') group by all""",
     "drug_list": """
         select drug, listed_name, form, status, note, first_listed, last_listed, is_current,
@@ -62,7 +65,7 @@ WHOLE = f"(select state, quarter from audit.main.number_status where state = '{S
 NEXT = "case when right(quarter, 1) = '4' then (left(quarter, 4)::int + 1) || '-Q1' else left(quarter, 6) || (right(quarter, 1)::int + 1) end"
 CHANGES = ("spend_change_pct", "prescriptions_change_pct", "price_change_pct")
 VALUES = ("spend", "units", "prescriptions", "price_per_unit", "units_per_prescription", "cost_per_prescription",
-          "price_vs_national", "row_count", "hidden_rows", *CHANGES)
+          "price_vs_national", "row_count", "hidden_rows", "typical_units_per_prescription", *CHANGES)
 blank = lambda columns: ", ".join(f"{c} = null" for c in columns)
 MASK = [
     f"update drug_quarters set {blank(VALUES)} where (state, drug, quarter) in {HELD}",

@@ -8,6 +8,8 @@ from .data import STATE, BadQuery, query
 from .packet import Case, Number, Table, quote, shift
 from .settings import HUMAN_OVER
 
+MIN_STATES = 5  # other states that must confirm that a new drug is real
+
 
 def as_number(text) -> float | None:
     try:
@@ -203,6 +205,21 @@ def cause_problem(con, number: Number, finding: dict) -> str | None:
         year = facts(con, drug, shift(q, -4)).get("prescriptions_change_pct")
         if not (shares(rx, typical_rx, 1 / 3) or shares(rx, year, 1 / 3)):
             return "use didn't change the same way in other states or in the same quarter last year"
+    elif cause == "new_drug":
+        if not now["is_new"]:
+            return f"a state first reported it in {now['first_reported']}, so it isn't new" if now["first_reported"] > "2024-Q1" else "it isn't new"
+        if odd := raised - {"spend_change", "spend_from_nothing", "hidden_rows"}:
+            return f"being new doesn't explain why the checks flagged it ({', '.join(sorted(odd))})"
+        # A hidden row stands for at most 10 prescriptions
+        if now["prescriptions"] <= (before.get("prescriptions") or 0) + 10 * (before.get("hidden_rows") or 0):
+            return "its use didn't grow"
+        states, all_now, all_before, cost = one("""select count(*) filter (quarter = $now and prescriptions > 0), sum(prescriptions) filter (quarter = $now),
+                coalesce(sum(prescriptions) filter (quarter = $before), 0), median(cost_per_prescription) filter (quarter = $now)
+            from drug_quarters where drug = $drug and state <> $state""", {"now": q, "before": shift(q, -1), "drug": drug, "state": STATE})
+        if states < MIN_STATES or all_now <= all_before:
+            return "its use isn't growing in at least five other states"
+        if abs(now["cost_per_prescription"] / cost - 1) > 0.25:
+            return "a prescription doesn't cost about the same as in other states"
     elif cause == "earlier_quarter_wrong":
         earlier = facts(con, drug, shift(q, -2)).get("spend")
         if not (earlier and spend_before is not None and abs(spend / earlier - 1) <= 0.25

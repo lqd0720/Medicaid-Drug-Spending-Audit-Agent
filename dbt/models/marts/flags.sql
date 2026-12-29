@@ -50,7 +50,7 @@ checks as (
 
     union all
     select *, 'units_per_prescription', units_per_prescription, peer_units_per_prescription, spend,
-        printf('%.2f units per prescription; other states have %.2f',
+        printf('%.2f units per prescription; other states have %.2f for the same products',
                units_per_prescription, peer_units_per_prescription)
     from m
     where abs(units_per_prescription / peer_units_per_prescription - 1) > {{ var('units_per_rx') }}
@@ -147,6 +147,9 @@ ruled as (
                 then {'cause': 'real change', 'code': 'left_market', 'reason': 'Most states no longer report these rows'}
             when check_name = 'missing_row'
                 then {'cause': 'data error', 'code': 'incomplete_drug', 'reason': 'Large rows are gone here, but not in most other states'}
+            when is_new and (check_name = 'spend_from_nothing'
+                             or check_name = 'spend_change' and spend_change > 0 and volume_effect > 0.8 * spend_change)
+                then {'cause': 'real change', 'code': 'new_drug', 'reason': 'No state reported this drug more than a year ago, and use is growing'}
             when check_name = 'spend_change' and abs(volume_effect) > 0.8 * abs(spend_change)
                 and coalesce(hidden_row_share_change, 0) <= {{ var('hidden_share_change') }}
                 then {'cause': 'real change', 'code': 'use_change', 'reason': 'Volume moved while row counts and price look normal'}

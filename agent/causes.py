@@ -11,6 +11,7 @@ CAUSES = {
         "left_market": "the drug is no longer sold",
         "use_change": "patients needed it more or less, for example because of the season",
         "earlier_quarter_wrong": "this number is right; the quarter before it was wrong",
+        "new_drug": "the drug only came on the market in the past year, and its use is still growing",
     },
     "data error": {
         "wrong_price": "spending is wrong for the quantity",

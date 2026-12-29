@@ -1,8 +1,11 @@
-"""Review Illinois's held numbers: python -m agent.run [--dry-run]. This calls a paid service.
+"""Review Illinois's held numbers: python -m agent.run [--dry-run] [--again DRUG]. This calls a paid service.
 
 It takes, largest first: any whole quarter that is held, the held numbers of the newest other quarter, and
 held numbers from the year before that belong to the drugs that moved most. A number that already has a
-valid decision is skipped, so running it again on the same data costs nothing.
+valid decision is skipped, so running it again on the same data costs nothing. --again reviews what the
+agent decided about a drug once more; it never touches a person's decision.
+
+All the held quarters of one drug are one case, because they often have one story.
 """
 import argparse
 import json
@@ -50,17 +53,27 @@ def top_changes(con, quarter: str) -> list[str]:
         order by name""", [quarter, settings.TOP_CHANGES]).fetchall()]
 
 
-def to_review(con, quarter: str) -> list[dict]:
-    """The held numbers without a valid decision, each with its fingerprint."""
+def to_review(con, quarter: str, again: list[str] = []) -> list[dict]:
+    """The held numbers without a valid decision, each with its fingerprint. again: drugs whose agent decisions don't count."""
     whole = [{"drug": None, "quarter": q, "fingerprint": x["fingerprint"]} for q, x in whole_quarters(con, quarter).items() if x["verdict"] is None]
     rows = con.execute("""
         select s.drug, s.quarter, s.fingerprint from number_status s join metrics_state_drug_quarter m using (state, drug, quarter)
-        where s.state = $state and s.held_because = 'not reviewed'
+        where s.state = $state and (s.held_because = 'not reviewed'
             and (s.quarter = $quarter or (list_contains($top::varchar[], s.drug) and s.quarter < $quarter
                  and s.quarter_start >= (select max(quarter_start) from number_status where quarter = $quarter) - interval 1 year))
+            or list_contains($again::varchar[], s.drug) and s.decided_by = 'agent' and coalesce(s.held_because, '') <> 'whole state')
         order by greatest(coalesce(m.spend, 0), coalesce(m.spend_last_quarter, 0)) desc, s.drug, s.quarter""",
-        {"state": FOCUS_STATE, "quarter": quarter, "top": top_changes(con, quarter)}).fetchall()
+        {"state": FOCUS_STATE, "quarter": quarter, "top": top_changes(con, quarter), "again": again}).fetchall()
     return whole + [dict(zip(("drug", "quarter", "fingerprint"), r)) for r in rows]
+
+
+def by_drug(numbers: list[dict], said: list[tuple]) -> list[tuple[list[dict], list[tuple]]]:
+    """One case per drug, its quarters in order. A whole quarter is a case of its own. said: what the simple rules say."""
+    cases = {}
+    for n, rule in sorted(zip(numbers, said), key=lambda x: x[0]["quarter"]):
+        cases.setdefault(n["drug"] or n["quarter"], []).append((n, rule))
+    first = [n["drug"] or n["quarter"] for n in numbers]  # keeps the largest first
+    return [tuple(map(list, zip(*cases[name]))) for name in dict.fromkeys(first)]
 
 
 def save_decisions(data_dir: Path, run_id: str, marks: dict, numbers: list[dict], result: Result) -> None:
@@ -78,7 +91,7 @@ def save_decisions(data_dir: Path, run_id: str, marks: dict, numbers: list[dict]
                  x.get("agent_verdict"), x.get("agent_cause"), x.get("model", settings.FIRST.id), run_id])
 
 
-def run(data_dir: Path, limit: float, dry_run: bool = False, quarter: str | None = None) -> int:
+def run(data_dir: Path, limit: float, dry_run: bool = False, quarter: str | None = None, again: list[str] = []) -> int:
     db = data_dir / "audit.duckdb"
     with duckdb.connect(str(db), read_only=True) as con:
         last = con.execute("select status from ops.runs order by started_at desc limit 1").fetchone()
@@ -86,13 +99,18 @@ def run(data_dir: Path, limit: float, dry_run: bool = False, quarter: str | None
             print("STOPPED: the last pipeline run didn't finish, so no agent starts", file=sys.stderr)
             return 1
         quarter = quarter or newest_quarter(con)
-        numbers = to_review(con, quarter)
+        numbers = to_review(con, quarter, again)
+        if missing := set(again) - {n["drug"] for n in numbers}:
+            print(f"STOPPED: the agent has no decision to review again for {', '.join(sorted(missing))}", file=sys.stderr)
+            return 1
         said = [rules.answer(con, n["drug"], n["quarter"]) for n in numbers]
     marks = {(n["drug"], n["quarter"]): n.pop("fingerprint") for n in numbers}
     data = open_data(db)
-    jobs = [Job(f"c{i:03d}", data, f"c{i:03d}", [n], [r]) for i, (n, r) in enumerate(zip(numbers, said), 1)]
+    jobs = [Job(f"c{i:03d}", data, f"c{i:03d}", ns, rs) for i, (ns, rs) in enumerate(by_drug(numbers, said), 1)]
     if dry_run:
-        print(f"{quarter}: {len(jobs)} cases to review, {estimate(jobs, True)}")
+        for job in jobs:
+            print(f"  {job.numbers[0]['drug'] or 'All drugs'}: {', '.join(n['quarter'] for n in job.numbers)}")
+        print(f"{quarter}: {len(jobs)} cases to review with {len(numbers)} numbers, {estimate(jobs, True)}")
         return 0
 
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
@@ -106,8 +124,8 @@ def run(data_dir: Path, limit: float, dry_run: bool = False, quarter: str | None
             left.append(job)
             if "unavailable" in r.stopped:
                 broken.append(job)
-        n = job.numbers[0]
-        print(f"  {n['drug'] or 'All drugs'}, {n['quarter']}: {r.stopped or r.answers[0]['verdict']}  (${r.cost:.4f})", flush=True)
+        for i, n in enumerate(job.numbers):
+            print(f"  {n['drug'] or 'All drugs'}, {n['quarter']}: {r.stopped or r.answers[i]['verdict']}" + (f"  (${r.cost:.4f})" if i == 0 else ""), flush=True)
 
     error = review(anthropic.Anthropic(max_retries=4), jobs, budget, True, data_dir / "audits" / run_id, done) if jobs else None
     if not error and broken:
@@ -133,9 +151,10 @@ def main() -> int:
     p.add_argument("--data-dir", type=Path, default=ROOT / "data")
     p.add_argument("--quarter", help="such as 2026-Q1; the newest one that isn't held as a whole if left out")
     p.add_argument("--limit", type=float, default=settings.RUN_LIMIT, help="most to spend, in dollars")
-    p.add_argument("--dry-run", action="store_true", help="count the cases and send nothing")
+    p.add_argument("--dry-run", action="store_true", help="list the cases and send nothing")
+    p.add_argument("--again", metavar="DRUG", action="append", default=[], help="review what the agent decided about this drug once more. Can be repeated")
     a = p.parse_args()
-    return run(a.data_dir, a.limit, a.dry_run, a.quarter)
+    return run(a.data_dir, a.limit, a.dry_run, a.quarter, a.again)
 
 
 if __name__ == "__main__":

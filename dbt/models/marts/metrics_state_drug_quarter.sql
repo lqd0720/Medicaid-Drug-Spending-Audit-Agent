@@ -15,9 +15,13 @@ totals as (
         sum(n.row_count) as row_count, sum(n.hidden_rows) as hidden_rows,
         sum(n.invalid_rows) as invalid_rows, sum(n.zero_spend_rows) as zero_spend_rows,
         sum(n.spend) filter (c.nadac_per_unit is not null and n.units > 0) as spend_with_nadac,
-        sum(n.units * c.nadac_per_unit) as cost_at_nadac
+        sum(n.units * c.nadac_per_unit) as cost_at_nadac,
+        -- The units these prescriptions would have in the typical state, code by code
+        sum(n.prescriptions * u.typical_units_per_prescription) as typical_units,
+        sum(n.prescriptions) filter (u.states is not null) as typical_prescriptions
     from codes n
     left join {{ ref('stg_nadac') }} c using (ndc, quarter_start)
+    left join {{ ref('int_code_units') }} u using (ndc, quarter_start)
     group by n.state, n.drug, n.quarter_start
 ),
 
@@ -43,6 +47,7 @@ metrics as (
         t.spend_with_nadac,
         t.cost_at_nadac,
         t.spend_with_nadac / nullif(t.cost_at_nadac, 0) as price_vs_nadac,
+        t.typical_units, t.typical_prescriptions,
         coalesce(t.row_count, 0) as row_count,
         coalesce(t.hidden_rows, 0) as hidden_rows,
         t.hidden_rows / t.row_count as hidden_row_share,
@@ -81,14 +86,21 @@ compared as (
 )
 
 select
-    *,
+    * exclude (typical_units, typical_prescriptions),
     -- The typical state: a middle value, so a few bad states can't move it
     median(spend_change_pct) over w as peer_spend_change_pct,
     median(price_change_pct) over w as peer_price_change_pct,
-    median(units_per_prescription) over w as peer_units_per_prescription,
+    -- For the same drug codes. A code too few states report counts as the typical state's whole drug
+    case when units_per_prescription is not null then
+        (coalesce(typical_units, 0) + (prescriptions - coalesce(typical_prescriptions, 0)) * median(units_per_prescription) over w)
+        / nullif(prescriptions, 0) end as peer_units_per_prescription,
     median(cost_per_prescription) over w as peer_cost_per_prescription,
     median(price_vs_nadac) over w as peer_price_vs_nadac,
     count(cost_per_prescription) over w as peer_states,
-    sum(spend_last_quarter) over (partition by state, quarter_start) as state_spend_last_quarter
+    sum(spend_last_quarter) over (partition by state, quarter_start) as state_spend_last_quarter,
+    -- When any state first had a row for it, hidden or not. The first quarter in the files can't show that a drug is new
+    min(quarter_start) over (partition by drug) as first_reported,
+    min(quarter_start) over (partition by drug) > min(quarter_start) over ()
+        and min(quarter_start) over (partition by drug) >= quarter_start - interval {{ var('new_drug_months') }} month as is_new
 from compared
 window w as (partition by drug, quarter_start)
