@@ -22,7 +22,7 @@ import duckdb
 from pipeline.config import ROOT
 from pipeline.load import connect
 
-from . import handoff, settings
+from . import handoff, settings, web
 from .figures import FELL, ILLINOIS, ROSE, Figure, NoFigure, fill, locate, look_up, name
 from .investigate import CHARS_PER_TOKEN, Budget, cost, most, prompt_tokens, record, text
 
@@ -65,13 +65,18 @@ def tools() -> list[dict]:
              "strict": True, "input_schema": record(stories={"type": "array", "items": story})}]
 
 
-def system() -> str:
-    return Path(__file__).with_name("insight.md").read_text().format()
+def system(web: bool = False) -> str:
+    return Path(__file__).with_name("insight.md").read_text().format() + (Path(__file__).with_name("insight_web.md").read_text() if web else "")
+
+
+def handed(h: dict) -> str:
+    """Everything the writer reads. h has "web" only in the version that also gets facts from outside the data."""
+    return handoff.text(h) + (web.for_writer(h["web"]) if h.get("web") else "")
 
 
 def mark(h: dict, model: settings.Model) -> str:
     """Everything the stories depend on. If none of it changed, there is nothing new to write."""
-    return hashlib.sha256("\n".join([system(), json.dumps(tools()), handoff.text(h), model.id, model.effort]).encode()).hexdigest()
+    return hashlib.sha256("\n".join([system(bool(h.get("web"))), json.dumps(tools()), handed(h), model.id, model.effort]).encode()).hexdigest()
 
 
 def sentences(said: str) -> list[str]:
@@ -137,7 +142,9 @@ def problems_of(h: dict, story: dict, taken: set[str] = frozenset()) -> list[str
     figures, out = figures_of(h, story)
     if out:
         return out  # the rest can't be judged without them
-    drugs, known, said = story["drugs"], drugs_in(h), {p: story[p].strip() for p in PARTS}
+    # A source marked after the full stop belongs to the sentence before it
+    drugs, known, said = story["drugs"], drugs_in(h), {p: re.sub(r"([.!?])((?:\s*\{w\d+\})+)", r"\2\1", story[p].strip()) for p in PARTS}
+    outside = {f["id"]: f for f in h.get("web", [])}
     if empty := [p for p in PARTS if not said[p]]:
         return [f"{', '.join(empty)} is empty"]
     whole = " ".join(said.values())
@@ -171,6 +178,14 @@ def problems_of(h: dict, story: dict, taken: set[str] = frozenset()) -> list[str
     for f in there:
         if f.is_change and (f.about, f.what, f.quarter, f.against) not in ours:
             out.append(f"the comparison gives the typical state's change in {f.what} for {f.about}, {f.when()}. Give Illinois's change in the same thing over the same time too, or compare something else")
+    for p in PARTS:
+        for w in dict.fromkeys(re.findall(r"\{(w\d+)\}", said[p])):
+            if w not in outside:
+                out.append(f"there is no outside fact {w}")
+            elif p not in ("why", "comparison"):
+                out.append(f"{p} can't use an outside fact. Only the why and the comparison can")
+            elif not names(whole, outside[w]["drug"]):
+                out.append(f"{w} is about {outside[w]['drug']}, and this story isn't")
     # Words
     vocabulary, spelled = set(re.findall(r"[a-z]+", handoff.text(h).lower())), sorted((d for d in known if re.search(r"\d", d)), key=len, reverse=True)
     level, seen = label(h, story), ""
@@ -179,7 +194,7 @@ def problems_of(h: dict, story: dict, taken: set[str] = frozenset()) -> list[str
     for p in PARTS:
         written, wrong = fill(said[p], figures)
         out += wrong
-        bare = re.sub(rf"\{{f\d+\}}|\bQ[1-4] (?:{years})\b|\b(?:{years})-Q[1-4]\b|\b(?:{years})\b", " ", said[p])
+        bare = re.sub(rf"\{{[fw]\d+\}}|\bQ[1-4] (?:{years})\b|\b(?:{years})-Q[1-4]\b|\b(?:{years})\b", " ", said[p])
         bare = re.sub(r"\bQ[1-4]\b", " ", bare)
         there_too = " ".join(figures[i].what for i in used[p] if i in figures)
         bare = LIMITS.sub(lambda m: " " if f"more than {m[1]}%" in there_too else m[0], bare)
@@ -189,11 +204,15 @@ def problems_of(h: dict, story: dict, taken: set[str] = frozenset()) -> list[str
             out.append(f"{p} types a number ({m[0]}). Point to a figure instead")
         if m := AMOUNTS.search(bare):
             out.append(f"{p} gives an amount in words ({m[0]}). Point to a figure instead")
-        if m := HIDDEN.search(re.sub(r"\{f\d+\}", "", said[p])):
+        if m := HIDDEN.search(re.sub(r"\{[fw]\d+\}", "", said[p])):
             out.append(f"{p} mentions something the reader can't see: {m[0]}")
         for s in sentences(said[p]):
             mine = {i: figures[i] for i in re.findall(r"\{(f\d+)\}", s) if i in figures}
             seen += " " + s
+            # What a cited page says may be said too, in that sentence only
+            allowed = vocabulary | {x for w in re.findall(r"\{(w\d+)\}", s) if w in outside for x in re.findall(r"[a-z]+", (outside[w]["claim"] + " " + outside[w]["quote"]).lower())}
+            if p != "next_step" and (m := next((m for m in OUTSIDE.finditer(s) if m[0].lower() not in allowed), None)):
+                out.append(f"{p} brings in something from outside the tables: {m[0]}")
             if m := SOME_STATES.search(s):
                 if not any(f.where != ILLINOIS for f in mine.values()):
                     out.append(f"\"{m[0]}\" needs a figure about other states in the same sentence")
@@ -215,14 +234,12 @@ def problems_of(h: dict, story: dict, taken: set[str] = frozenset()) -> list[str
                 out.append(f"this sentence speaks of a year, but its figure is a change from the quarter before: \"{s}\"")
             if spans == {4} and LAST.search(s) and not YEAR.search(s):
                 out.append(f"this sentence speaks of a quarter, but its figure is a change from a year before: \"{s}\"")
-            strange = [w for w in re.findall(r"(?<=[a-z,;] )[A-Z][A-Za-z]+", s) if w.lower() not in vocabulary and w not in FINE]
+            strange = [w for w in re.findall(r"(?<=[a-z,;] )[A-Z][A-Za-z]+", s) if w.lower() not in allowed and w not in FINE]
             if strange and p != "next_step":
                 out.append(f"{p} names something the tables don't: {', '.join(strange)}")
         if p != "next_step":
             if m := PROCESS.search(said[p]):
                 out.append(f"{p} speaks of how the numbers were checked ({m[0]}). The page says that itself")
-            if m := next((m for m in OUTSIDE.finditer(said[p]) if m[0].lower() not in vocabulary), None):
-                out.append(f"{p} brings in something from outside the tables: {m[0]}")
             if level != "confirmed" and (m := next((m for m in TOO_SURE.finditer(said[p]) if not NOT.search(said[p][:m.start()])), None)):
                 out.append(f"{p} sounds too sure ({m[0]}): the cause is only {level}")
             if level == "possible" and (m := SURE.search(said[p])):
@@ -261,7 +278,10 @@ def card(h: dict, story: dict) -> dict:
     sources = {n["url"]: {"title": n["title"], "published": n["published"], "url": n["url"]} for r in cited for n in r["notices"]}
     sources |= {x["url"]: {"title": "Illinois Medicaid Preferred Drug List", "published": x["since"], "url": x["url"]} for r in cited for x in r["drug_list"]}
     order = dict.fromkeys(re.findall(r"\{(f\d+)\}", " ".join(story[p] for p in PARTS)))
-    return {p: fill(story[p].strip(), figures)[0] for p in PARTS} | {
+    outside, cited_web = {f["id"]: f for f in h.get("web", [])}, list(dict.fromkeys(re.findall(r"\{(w\d+)\}", " ".join(story[p] for p in PARTS))))
+    numbered = lambda said: re.sub(r"\s*\{(w\d+)\}", lambda m: f" [{cited_web.index(m[1]) + 1}]", said)
+    return {p: numbered(fill(story[p].strip(), figures)[0]) for p in PARTS} | {
+        "web": [{k: outside[w][k] for k in ("title", "site", "url", "quote", "when")} for w in cited_web],
         "drugs": story["drugs"], "label": label(h, story), "causes": list(reasons), "sources": list(sources.values()),
         "in_review": [{"drug": d, "quarters": sorted(qs, key=lambda q: (q[-4:], q))} for d, qs in held.items()],
         "figures": [{"about": f.about, "what": f.what, "where": f.where, "when": f.when(), "text": f.text()} for f in (figures[i] for i in order)]}
@@ -279,10 +299,10 @@ class Result:
 
 
 def write(client, h: dict, budget: Budget, model: settings.Model = settings.WRITER) -> Result:
-    messages, out, corrected = [{"role": "user", "content": handoff.text(h)}], Result(), False
+    messages, out, corrected, rules = [{"role": "user", "content": handed(h)}], Result(), False, system(bool(h.get("web")))
     out.log.append(messages[0])
     # Tokens the next prompt can have at most. Tables full of digits took 1.85 characters per token, so this leaves room
-    size = 1000 + (len(system()) + len(json.dumps(tools())) + len(messages[0]["content"])) * 2 // 3
+    size = 1000 + (len(rules) + len(json.dumps(tools())) + len(messages[0]["content"])) * 2 // 3
     while True:
         highest = most(model, size)
         if out.calls >= model.max_calls:
@@ -296,7 +316,7 @@ def write(client, h: dict, budget: Budget, model: settings.Model = settings.WRIT
         spent = 0.0
         try:
             reply = client.messages.create(
-                model=model.id, max_tokens=model.max_tokens, output_config={"effort": model.effort}, system=system(), timeout=600,  # a long reply without streaming needs its own limit
+                model=model.id, max_tokens=model.max_tokens, output_config={"effort": model.effort}, system=rules, timeout=600,  # a long reply without streaming needs its own limit
                 cache_control={"type": "ephemeral"}, tools=tools(), messages=messages)
             spent = cost(model, reply.usage)
         except (anthropic.RateLimitError, anthropic.APIConnectionError, anthropic.InternalServerError) as e:

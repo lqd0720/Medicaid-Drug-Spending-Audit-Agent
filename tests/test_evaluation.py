@@ -118,8 +118,8 @@ def test_planted_errors_do_not_give_themselves_away(source, tmp_path):
 
 def test_an_unexpected_flag_stops_the_build(source):
     before = flagged(source / "audit.duckdb")
-    cases = [c for c in DEMO if c.numbers[0].drug == "Nurtec"]
-    after = before | {("Nurtec", "2026-Q1"): {"price_change"}, ("Nurtec", "2026-Q2"): {"price_change"}}
+    cases = [c for c in DEMO if c.numbers[0].drug == "Trintellix"]
+    after = before | {("Trintellix", "2026-Q1"): {"price_change"}, ("Trintellix", "2026-Q2"): {"price_change"}}
     assert "all expected" in check_copy("a", cases, before, after, source)
     with pytest.raises(RuntimeError, match="also changed for .*Wegovy"):
         check_copy("a", cases, before, after | {("Wegovy", "2025-Q1"): {"price_change"}}, source)

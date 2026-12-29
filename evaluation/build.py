@@ -14,6 +14,7 @@ from pathlib import Path
 
 import duckdb
 
+from agent.settings import MIN_APPROVED
 from pipeline.config import ROOT
 from pipeline.documents import match_flags
 from pipeline.load import connect
@@ -24,8 +25,10 @@ from .plant import ACTIONS
 DATA = ROOT / "data"
 
 
-def copy_data(source: Path, target: Path) -> None:
-    """A copy with its own database. The raw files are only read, so they are linked."""
+def copy_data(source: Path, target: Path, decisions: bool = False) -> None:
+    """A copy with its own database. The raw files are only read, so they are linked.
+
+    decisions: keep the ones made on the real data. One expires by itself when its number changes, so a planted error never has one."""
     shutil.rmtree(target, ignore_errors=True)
     target.mkdir(parents=True)
     (target / "raw").symlink_to((source / "raw").resolve())
@@ -34,8 +37,9 @@ def copy_data(source: Path, target: Path) -> None:
     clone = subprocess.run(["cp", "-c", source / "audit.duckdb", target / "audit.duckdb"], capture_output=True)
     if clone.returncode:
         shutil.copyfile(source / "audit.duckdb", target / "audit.duckdb")
-    with connect(target) as con:  # decisions made on the real data must not answer the test
-        con.execute("delete from ops.decisions")
+    with connect(target) as con:
+        if not decisions:  # what was decided on the real data must not answer the test
+            con.execute("delete from ops.decisions")
         con.execute("delete from ops.audits")
         con.execute("delete from ops.stories")
 
@@ -51,8 +55,8 @@ def next_quarter(quarter: str) -> str:
     return f"{year + q // 4}-Q{q % 4 + 1}"
 
 
-def build_copy(name: str, cases: list[Case], source: Path, target: Path) -> str:
-    copy_data(source, target)
+def build_copy(name: str, cases: list[Case], source: Path, target: Path, demo: bool = False) -> str:
+    copy_data(source, target, decisions=demo)
     # A revision goes last, so the older version holds the other planted errors too
     planted = sorted((c for c in cases if c.plant), key=lambda c: c.plant[0] == "revise")
     if planted:
@@ -68,7 +72,22 @@ def build_copy(name: str, cases: list[Case], source: Path, target: Path) -> str:
             raise RuntimeError(f"copy {name}: the pipeline failed\n{run.stdout[-1500:]}\n{run.stderr[-1500:]}")
     with duckdb.connect(str(target / "audit.duckdb")) as con:
         match_flags(con)
-    return check_copy(name, cases, flagged(source / "audit.duckdb"), flagged(target / "audit.duckdb"), target)
+    said = check_copy(name, cases, flagged(source / "audit.duckdb"), flagged(target / "audit.duckdb"), target)
+    return said + (check_demo(cases, target) if demo else "")
+
+
+def check_demo(cases: list[Case], target: Path) -> str:
+    """Stop unless the demo can show everything: each error waits for the agent, and enough is approved for the stories."""
+    planted = {(n.drug, n.quarter) for c in cases for n in c.numbers}
+    quarter, = {q for _, q in planted}
+    with duckdb.connect(str(target / "audit.duckdb"), read_only=True) as con:
+        status = dict(con.execute("select drug, status from number_status where state = 'IL' and quarter = ?", [quarter]).fetchall())
+        share, = con.execute("select approved_share from dashboard_summary where level = 'state' and quarter = ?", [quarter]).fetchone()
+    if wrong := sorted(d for d, _ in planted if status[d] != "held"):
+        raise RuntimeError(f"the demo: an old decision still covers {', '.join(wrong)}")
+    if share < MIN_APPROVED:
+        raise RuntimeError(f"the demo: only {share:.1%} of {quarter} is approved, so the insight agent wouldn't run. Plant the errors in smaller drugs")
+    return f"\n  {share:.1%} of {quarter} is approved before the audit, enough for the stories"
 
 
 def check_copy(name: str, cases: list[Case], before: dict, after: dict, target: Path) -> str:
@@ -110,7 +129,7 @@ def questions(cases: list[Case]) -> list[dict]:
 def build(cases: list[Case], source: Path, target: Path) -> None:
     copies = sorted({c.copy for c in cases})
     with ThreadPoolExecutor(3) as pool:
-        jobs = [pool.submit(build_copy, x, [c for c in cases if c.copy == x], source, target / x) for x in copies]
+        jobs = [pool.submit(build_copy, x, [c for c in cases if c.copy == x], source, target / x, cases is DEMO) for x in copies]
         for job in jobs:
             print(job.result())
     (target / "questions.json").write_text(json.dumps(questions(cases), indent=1) + "\n")

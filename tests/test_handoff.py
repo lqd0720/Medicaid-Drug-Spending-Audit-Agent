@@ -19,6 +19,7 @@ from agent import handoff, settings
 from agent import run as audit
 from agent.checks import EXPLAINS
 from agent.data import open_data
+from evaluation import build, plant
 from evaluation.build import copy_data
 from pipeline import documents
 from pipeline.load import connect
@@ -227,6 +228,26 @@ def test_the_test_copies_start_without_decisions(cms, tmp_path_factory):
     copy_data(cms.dir, target)
     with duckdb.connect(str(target / "audit.duckdb"), read_only=True) as con:
         assert con.execute("select count(*) from ops.decisions").fetchone() == (0,)
+
+
+def test_the_demo_keeps_real_decisions_but_none_for_a_planted_error(cms, tmp_path_factory, monkeypatch):
+    person(cms, "Wegovy", "2026-Q1", "approve", "use_change")
+    target = tmp_path_factory.mktemp("copy") / "demo"
+    copy_data(cms.dir, target, decisions=True)
+
+    class Case:
+        numbers = [type("Number", (), {"drug": "Wegovy", "quarter": "2026-Q1"})]
+    with pytest.raises(RuntimeError, match="an old decision still covers Wegovy"):  # nothing is planted yet, so it still counts
+        build.check_demo([Case], target)
+    with duckdb.connect(str(target / "audit.duckdb")) as con:  # plant: Wegovy's spending ten times too high
+        assert con.execute("select count(*) from ops.decisions").fetchone() == (1,)
+        plant.scale(con, "Wegovy", "2026-Q1", spend=10)
+    run(target, download=False)
+    monkeypatch.setattr(build, "MIN_APPROVED", 0.0)
+    assert "enough for the stories" in build.check_demo([Case], target)
+    monkeypatch.setattr(build, "MIN_APPROVED", 1.01)
+    with pytest.raises(RuntimeError, match="Plant the errors in smaller drugs"):
+        build.check_demo([Case], target)
 
 
 def test_a_change_from_a_held_quarter_is_blank_too(cms):

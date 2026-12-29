@@ -147,15 +147,17 @@ CASES = [
 ]
 
 # For a live demo: errors in the quarter the dashboard shows. Never used for scoring.
+# Small drugs, so that at least 90% of the quarter stays approved and the insight agent still runs. Four different
+# types of drug, so that one error can't look like patients leaving for another.
 DEMO = [
     planted("Price 10 times too high", "easy", "-", "a", "wrong_price",
-            ("scale", "Nurtec", "2026-Q1", {"spend": 10}), "Every spending amount has one zero too many."),
+            ("scale", "Trintellix", "2026-Q1", {"spend": 10}), "Every spending amount has one zero too many."),
     planted("Rows counted twice", "easy", "-", "a", "duplicate_rows",
-            ("repeat", "Verzenio", "2026-Q1", {}), "Each row is in the file twice."),
+            ("repeat", "Trelegy Ellipta", "2026-Q1", {}), "Each row is in the file twice."),
     planted("Managed care rows missing for one drug", "medium", "-", "a", "incomplete_drug",
-            ("drop", "Entresto", "2026-Q1", {"where": MCO}), "Only fee-for-service rows are left."),
+            ("drop", "Ajovy", "2026-Q1", {"where": MCO}), "Only fee-for-service rows are left."),
     planted("Rows missing during a real price cut", "hard", "-", "a", "incomplete_drug",
-            ("drop", "Eliquis", "2026-Q1", {"largest": True}),
+            ("drop", "Linzess", "2026-Q1", {"largest": True}),
             "The price really was cut nationwide that quarter, but the largest row is missing too."),
 ]
 

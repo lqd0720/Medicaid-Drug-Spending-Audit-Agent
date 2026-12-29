@@ -90,10 +90,10 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 |---|---|
 | `pipeline/` | Download, load, health check, drug lists, document library and the run command |
 | `dbt/` | Drug names and types, metrics and SQL checks. Limits are in `dbt_project.yml` |
-| `agent/` | The audit agent: its instructions, the evidence it is shown, its tools and limits, the code that checks its answers, and the handoff. Also the insight agent: its instructions, and the code that fills in figures and checks each story |
+| `agent/` | The audit agent: its instructions, the evidence it is shown, its tools and limits, the code that checks its answers, and the handoff. Also the insight agent: its instructions, and the code that fills in figures and checks each story. `web.py` looks things up online, for the comparison only |
 | `report/` | The script that makes the report page, and the page's layout, styles and charts |
 | `sample/` | One finished report page, with two pictures of it |
-| `evaluation/` | The 28 test cases, their answers, and the scripts that plant errors, run the agent and score results |
+| `evaluation/` | The 28 test cases, their answers, and the scripts that plant errors, run the agent, score results and compare versions of the stories |
 | `tests/` | Checks of the code, on small made-up files |
 | `notes/` | What we learned about the data |
 
@@ -417,6 +417,8 @@ The cases and their answers are in `evaluation/cases.py`. Each answer was checke
 .venv/bin/python -m evaluation.build --demo   # a copy with 4 errors in Q1 2026, for a live demo
 ```
 
+The test copies start without any decisions, so nothing answers a test in advance. The demo copy keeps the ones made on the real data, so the agent reviews only the planted errors and Q2 2026. A decision expires when its number changes, so none can cover a planted error. The build stops if one does, or if less than 90% of the quarter is approved.
+
 To run the audit agent on the cases, install the `ant` command line tool and sign in, or set a key. **This is a paid service**; `--dry-run` sends nothing and prints a rough cost.
 
 ```bash
@@ -536,7 +538,22 @@ The agent then reviewed the 18 affected cases again, for $0.05:
 **Insight checks:** every figure is correct, the cause isn't overstated, the story adds something the charts don't show, and the recommendation follows from the evidence. Code checks the first two on every page. The last two need a reader, and nobody has scored them yet.
 
 - **Broken on purpose:** the tests give code about 20 kinds of bad story, such as a typed number, a wrong direction or a held drug. All are refused.
-- **Planted errors stay out.** On the demo copy, the SQL checks held all four drugs with planted errors, none of their values reached the agent, and no story named them. (Whether the audit agent would release one is what the [final score](#final-score) measures.) For that test only, the 90% rule was lowered: the copy is 87.1% approved, so by the normal rule it gets the error report and no stories.
+- **Planted errors stay out.** On the demo copy, the SQL checks held all four drugs with planted errors, none of their values reached the agent, and no story named them. (Whether the audit agent would release one is what the [final score](#final-score) measures.) That test used an earlier demo copy, which was 87.1% approved, so the 90% rule was lowered for it. The errors now sit in four smaller drugs, and the copy is 92.4% approved before the audit, enough for stories under the normal rule. The new copy hasn't been through a paid run yet.
+
+**Which stories are best?** Whether a story is worth reading can't be checked by code, so a person compares three versions of the same page without knowing which is which:
+
+| Version | What it adds |
+|---|---|
+| **Haiku** | Nothing. This is what the page uses today |
+| **Haiku with web search** | First, Haiku searches the open web for each of the 10 biggest changes: at most 2 searches and 2 facts per drug. A fact counts only if code finds its quote word for word on a page it read, the page names the drug, and the date fits |
+| **Sonnet** | A stronger model writes the stories. No web search |
+
+All three get the same tables, instructions, checks and one correction, and each runs once. A web page never makes a cause surer: the labels work as before. Pages are read by this project's own code, which follows each site's rules for scripts, and every page is saved.
+
+```bash
+.venv/bin/python -m evaluation.compare --limit 1.00   # paid. Writes a page with versions A, B and C to data/comparison/
+.venv/bin/python -m evaluation.compare --reveal       # after choosing: which is which, and what each cost
+```
 
 **Practice result:** the 14 practice cases, one full run per version. These cases were used to improve the agent, so this is not its score.
 
