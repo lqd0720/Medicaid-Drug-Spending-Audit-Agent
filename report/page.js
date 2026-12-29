@@ -312,7 +312,7 @@ function attention() {
 // ---------- What it means ----------
 // The insight agent's words. Code filled in every figure and set how sure each cause may sound.
 const LABELS = { confirmed: ["Confirmed cause", "An official source backs it."], likely: ["Likely cause", "The figures support it, but no official source confirms it."],
-  possible: ["Possible cause", "Nobody has reviewed why this happened."] };
+  possible: ["Possible cause", "No reviewed cause explains this."] };
 const listed = (names) => new Intl.ListFormat("en", { type: "conjunction" }).format(names);
 function story(s) {
   const [label, note] = LABELS[s.label];

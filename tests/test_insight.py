@@ -238,6 +238,41 @@ def test_a_figure_must_be_a_cell_that_shows_a_value(ready):
         assert told in insight.problems_of(h, story)[0]
 
 
+def test_a_count_of_states_says_over_which_period(ready):
+    """The first sample page said 10 states where the year's count was 16: it gave the quarter's count beside a year's change."""
+    h, (_, good) = ready
+    find = lambda title: next(t for t in h["tables"].values() if t.title.startswith(title))
+    year, quarter = find("The largest approved changes"), find("Zepbound in the other states")
+
+    def wrong(comparison, table, row, column):
+        value = next(r for r in table.rows if r[0] == row)[table.columns.index(column)]
+        story = copy.deepcopy(good) | {"comparison": "The price was {f4} in the typical state too. " + comparison}
+        story["figures"].append({"id": "f5", "table": table.id, "row": row, "column": column, "value": str(value)})
+        return " ".join(insight.problems_of(h, story))
+
+    fell = "states_spend_down_over_30_pct"
+    assert wrong("Only {f5} states saw spending fall by more than 30% in Q1 2026.", quarter, LAST, fell) == "f5 counts states that moved from the quarter before. Say that in the same sentence"
+    assert "from the quarter before" in wrong("It fell by more than 30% in {f5} states over the same year.", quarter, LAST, fell)
+    assert wrong("It fell by more than 30% in {f5} states from the quarter before.", quarter, LAST, fell) == ""
+    assert "from a year before" in wrong("It fell by more than 30% in {f5} states.", year, "Zepbound", fell)
+    assert wrong("Over the same year, it fell by more than 30% in {f5} states, so no other state fell further.", year, "Zepbound", fell) == ""
+    # How many states reported a drug says nothing about how it moved there
+    assert "speaks for every state" in wrong("Other states did not see it: {f5} states reported it.", quarter, LAST, "states_reporting")
+
+
+def test_a_state_that_stopped_paying_counts_as_a_fall(tmp_path):
+    con = duckdb.connect(str(tmp_path / "x.duckdb"))
+    con.execute("create table int_drugs as select 'n' as ndc, 'Gone' as drug")
+    con.execute("create table int_ndc_quarter (version_recency int, state text, ndc text, quarter_start date, units double, prescriptions double, spend double)")
+    for state, before, now in (("IL", 100, 100), ("WI", 100, None), ("OH", 100, "hidden"), ("IA", 100, 50), ("MO", 100, 90), ("KY", None, 100)):
+        for day, spend in (("2025-01-01", before), ("2026-01-01", now)):
+            if spend is not None:
+                n = None if spend == "hidden" else spend
+                con.execute("insert into int_ndc_quarter values (1, ?, 'n', ?, ?, ?, ?)", [state, day, n, n, n])
+    got = handoff.over_a_year(con, "2026-Q1", ["Gone"])["Gone"]
+    assert (got["spend_down"], got["spend_up"], got["price_down"], got["price_up"]) == (2, 0, 0, 0)  # WI and IA. OH is hidden, and KY is new
+
+
 def test_a_figure_named_by_its_cause_is_found(ready):
     h, (wegovy, _) = ready
     r, = [r for r in h["reasons"] if r["drug"] == "Wegovy"]

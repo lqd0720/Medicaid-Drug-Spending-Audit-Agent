@@ -381,13 +381,21 @@ At least one story is about a large change with a reviewed cause, and one about 
 |---|---|
 | Confirmed | The audit found the cause, and an official notice or the drug list backs it |
 | Likely | The audit found the cause, and the figures support it |
-| Possible | Nobody has reviewed why it happened, or the reviewed cause covers less than half of the change |
+| Possible | No reviewed cause explains it, or the one there is covers less than half of the change |
 
 A story with several drugs gets the label of its least certain one.
 
-**Code also refuses a story that** uses a held number, says total spending rose or fell when that isn't settled, brings in anything that isn't in the tables, compares a year's change with a quarter's, or speaks for every state when it only has the typical one. The agent gets one correction. What still fails is dropped, and the other stories stay.
+**Code also refuses a story that** uses a held number, says total spending rose or fell when that isn't settled, brings in anything that isn't in the tables, mixes up a change over a year and one over a quarter, gives a count of states without saying which of the two it covers, or speaks for every state when it only has the typical one. The agent gets one correction. What still fails is dropped, and the other stories stay.
 
-**Code can't tell whether the reasoning is good.** Two examples from testing: one story took another drug's gain as a sign that patients had switched, although both drugs had grown. Another said Illinois fell further than "other states", when five had fallen further still. The second is now a code check; the first is only an instruction. Read the stories as leads to check, as the page says.
+**Code can't tell whether the reasoning is good.** Every figure can be right and the sentence still wrong. Reading the test stories against the tables turned up three such mistakes:
+
+| What a story said | What was wrong | Now |
+|---|---|---|
+| Illinois fell further than other states | Five states had fallen further. The agent only knew the typical one | Refused by code |
+| Only 10 states saw a sharp fall, beside a year's change | 10 was the count from the quarter before. Over the year it was 16 | Refused by code, and the agent gets the yearly counts too |
+| Another drug's gain suggests that patients switched | Both drugs had grown, so neither explains the other | Only an instruction |
+
+So read the stories as leads to check, as the page says.
 
 Saved stories are checked again, for free, each time a page is made. If nothing changed since the last ones, no model is asked. Recommendations stay within what the data supports: it leaves out rebates and health outcomes.
 
@@ -527,7 +535,7 @@ The agent then reviewed the 18 affected cases again, for $0.05:
 
 **Insight checks:** every figure is correct, the cause isn't overstated, the story adds something the charts don't show, and the recommendation follows from the evidence. Code checks the first two on every page. The last two need a reader, and nobody has scored them yet.
 
-- **Broken on purpose:** the tests give code 19 kinds of bad story, such as a typed number, a wrong direction or a held drug. All are refused.
+- **Broken on purpose:** the tests give code about 20 kinds of bad story, such as a typed number, a wrong direction or a held drug. All are refused.
 - **Planted errors stay out.** On the demo copy, the SQL checks held all four drugs with planted errors, none of their values reached the agent, and no story named them. (Whether the audit agent would release one is what the [final score](#final-score) measures.) For that test only, the 90% rule was lowered: the copy is 87.1% approved, so by the normal rule it gets the error report and no stories.
 
 **Practice result:** the 14 practice cases, one full run per version. These cases were used to improve the agent, so this is not its score.

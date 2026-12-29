@@ -31,7 +31,7 @@ Never type a number. Write {{f1}}, {{f2}} and so on, and say in `figures` which 
 
 - A change column, such as spend_change_pct, comes out with its direction: "down 45%". Write around it: "Spending was {{f1}} from a year earlier" becomes "Spending was down 45% from a year earlier". You can also write "fell {{f1}}" or "a {{f1}} drop" if that is the true direction.
 - A level column, such as prescriptions, comes out plain. Use two of them for a before and after: "from {{f2}} to {{f3}}".
-- Each table says what its changes are measured against. In T2, every change is from a year before: spending, prescriptions, price and the typical state. Use it to say whether price or use drove a year's change. In the tables with one row per quarter, a change is from the quarter before. Never use one to explain the other, and say which one you mean.
+- Each table says what its changes are measured against. In T2, everything is from a year before: spending, prescriptions, price, the typical state and the counts of states that moved sharply. Use it to say whether price or use drove a year's change. In the tables with one row per quarter, a change is from the quarter before, and so is a count of states. Never use one to explain the other, and say which one you mean: "over the same year" or "from the quarter before", in the same sentence as the figure.
 - Compare like with like. If you give the typical state's change in prescriptions over a year, give Illinois's change in prescriptions over the same year too.
 - typical_ columns are the state in the middle of all states. Write "the typical state". It doesn't show what every other state did: some may have moved further than Illinois. Say "than the typical state", not "than other states".
 - what_changed, why and comparison each need at least one figure. The comparison needs one about other states. Use at most ten in a story.
@@ -45,6 +45,8 @@ Code puts a label on each story: confirmed, likely or possible. Your words have 
 - If the why rests on reviewed causes, it is likely, unless the handoff says an official source backs it.
 - If it doesn't, it is only possible. Then the why must say may, might, could or suggests, and never likely, probably or clearly.
 - Two things that happen together don't prove that one caused the other.
+- A quarter that is held back hides only itself. The quarters around it still show whether a change built up or came at once.
+- Held figures are not late or unpublished: this report is holding them. Say "once the held figures are settled", not "once they are released".
 - Where the tables show that something moved but not why, say that. It is useful to know that the reason is missing.
 - Say that total spending rose or fell only if the first table gives that change.
 

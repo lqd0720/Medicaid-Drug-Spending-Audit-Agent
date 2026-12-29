@@ -120,7 +120,7 @@ def accounted_for(con, moved: list[dict], reasons: list[dict], first: str) -> se
 
 
 def over_a_year(con, quarter: str, drugs: list[str]) -> dict[str, dict]:
-    """How prescriptions and price moved in a year, in Illinois and the typical state. The metrics have these from
+    """How prescriptions and price moved in a year, in Illinois and the typical state, and how many other states saw a sharp move. The metrics have these from
     quarter to quarter only. The price is compared product by product, the same way as there.
 
     drugs: only ones that are approved in both quarters, because this reads the data with nothing blanked."""
@@ -132,12 +132,19 @@ def over_a_year(con, quarter: str, drugs: list[str]) -> dict[str, dict]:
         price as (
             select a.state, a.drug, 100 * (sum(a.spend / a.units * (a.units + b.units)) / sum(b.spend / b.units * (a.units + b.units)) - 1) as price
             from now a join before b using (state, ndc) where a.units > 0 and b.units > 0 and b.spend > 0 group by all),
+        spent as (  -- a state with no row left stopped paying for the drug. One whose rows are all hidden is unknown
+            select state, drug, case when a.drug is null then -100 else 100 * (a.s / nullif(b.s, 0) - 1) end as spent
+            from (select state, drug, sum(spend) as s from before group by all having sum(spend) > 0) b left join (select state, drug, sum(spend) as s from now group by all) a using (state, drug)),
+        sharp as (
+            select drug, count(*) filter (state <> ? and spent < -30) as spend_down, count(*) filter (state <> ? and spent > 30) as spend_up from spent group by drug),
         used as (
             select state, drug, 100 * (a.n / nullif(b.n, 0) - 1) as used
             from (select state, drug, sum(prescriptions) as n from now group by all) a join (select state, drug, sum(prescriptions) as n from before group by all) b using (state, drug))
         select drug, max(used) filter (state = ?) as used, max(price) filter (state = ?) as price,
-            median(used) filter (state <> ?) as typical_used, median(price) filter (state <> ?) as typical_price
-        from used left join price using (state, drug) group by drug""", drugs, quarter, shift(quarter, -4), *[FOCUS_STATE] * 4)}
+            median(used) filter (state <> ?) as typical_used, median(price) filter (state <> ?) as typical_price,
+            case when count(price) > 0 then count(*) filter (state <> ? and price < -15) end as price_down,
+            case when count(price) > 0 then count(*) filter (state <> ? and price > 15) end as price_up, any_value(spend_down) as spend_down, any_value(spend_up) as spend_up
+        from sharp left join used using (drug) left join price using (state, drug) group by drug""", drugs, quarter, shift(quarter, -4), *[FOCUS_STATE] * 8)}
 
 
 def cell(v, places: int = 1):
@@ -156,12 +163,14 @@ def overview(con, quarter: str, total: dict, moved: list[dict], reasons: list[di
     pct = lambda v: None if v is None else cell(100 * v)
     year = over_a_year(con, quarter, [m["drug"] for m in moved])
     yearly = lambda d, k: cell(year.get(d, {}).get(k))
-    largest = Table("", f"The largest approved changes over a year, {quarter} against {shift(quarter, -4)}. Every change in this table is from a year before. "
+    largest = Table("", f"The largest approved changes over a year, {quarter} against {shift(quarter, -4)}. Every change in this table is from a year before, and so are the counts of other states. "
                     "price_change compares the same products. reviewed_cause points to the causes below",
                     "", ["drug", "spend_millions", "spend_change_millions", "spend_change_pct", "prescriptions_change_pct", "price_change_pct",
-                         "typical_spend_change_pct", "typical_prescriptions_change_pct", "typical_price_change_pct", "reviewed_cause"],
+                         "typical_spend_change_pct", "typical_prescriptions_change_pct", "typical_price_change_pct",
+                         "states_spend_down_over_30_pct", "states_spend_up_over_30_pct", "states_price_down_over_15_pct", "states_price_up_over_15_pct", "reviewed_cause"],
                     [(m["drug"], cell(m["spend"] / 1e6), cell(m["change_from_last_year"] / 1e6), pct(m["change_from_last_year_pct"]), yearly(m["drug"], "used"), yearly(m["drug"], "price"),
-                      pct(m["typical_change_from_last_year_pct"]), yearly(m["drug"], "typical_used"), yearly(m["drug"], "typical_price"), cause(m["drug"])) for m in moved], span="year")
+                      pct(m["typical_change_from_last_year_pct"]), yearly(m["drug"], "typical_used"), yearly(m["drug"], "typical_price"),
+                      *(year.get(m["drug"], {}).get(k) for k in ("spend_down", "spend_up", "price_down", "price_up")), cause(m["drug"])) for m in moved], span="year")
     types = Table("", "The types of drug whose spending moved most over a year, where held numbers can't turn the change around. Only approved spending is counted",
                   "", ["drug_type", "spend_millions", "spend_change_millions", "spend_change_pct", "typical_spend_change_pct"],
                   [(x["name"], cell(x["spend"] / 1e6), cell(x["change_from_last_year"] / 1e6), pct(x["change_from_last_year_pct"]), pct(x["typical_change_from_last_year_pct"]))

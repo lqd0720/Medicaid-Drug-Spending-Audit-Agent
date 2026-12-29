@@ -45,6 +45,7 @@ class Figure:
     against: str | None    # the quarter a change is measured from
     kind: str
     value: object
+    over: int | None = None  # for a count of states that moved: 1 if from the quarter before, 4 if from a year before
 
     @property
     def is_change(self) -> bool:
@@ -152,7 +153,8 @@ def look_up(tables: dict[str, Table], quarter: str, given: dict, drugs: set[str]
     number = as_number(value)
     if number is None:
         raise NoFigure(f"{table.id}, row {given['row']}, column {given['column']} isn't a number")
-    return Figure(about, what, where, now, shift(now, -back) if is_change else None, kind, number)
+    moved = plain.startswith(("states_spend_", "states_price_"))
+    return Figure(about, what, where, now, shift(now, -back) if is_change else None, kind, number, back if moved else None)
 
 
 def fill(text: str, figures: dict[str, Figure]) -> tuple[str, list[str]]:

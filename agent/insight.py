@@ -198,8 +198,11 @@ def problems_of(h: dict, story: dict, taken: set[str] = frozenset()) -> list[str
                 if not any(f.where != ILLINOIS for f in mine.values()):
                     out.append(f"\"{m[0]}\" needs a figure about other states in the same sentence")
             if m := ALL_OTHERS.search(s):
-                if not any(f.what.startswith("states ") for f in mine.values()):
-                    out.append(f"\"{m[0]}\" speaks for every state. Say \"the typical state\", or give a count of states in the same sentence")
+                if not any(f.over for f in mine.values()):
+                    out.append(f"\"{m[0]}\" speaks for every state. Say \"the typical state\", or give a count of states that moved in the same sentence")
+            for i, f in mine.items():
+                if f.over and not (YEAR if f.over == 4 else LAST).search(s):
+                    out.append(f"{i} counts states that moved from {'a year before' if f.over == 4 else 'the quarter before'}. Say that in the same sentence")
             if why := total_problem(h, s, mine):
                 out.append(why)
             for i, f in mine.items():
