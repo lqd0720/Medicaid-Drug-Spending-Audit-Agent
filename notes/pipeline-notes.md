@@ -52,7 +52,7 @@ Checked 2026-12-28.
 - **Illinois, hospital-given cancer drugs, Q4 2024:** fee-for-service prescriptions for Keytruda, Opdivo, Darzalex Faspro, Enhertu and Tecentriq, added together, tripled from 412 to 1,252, then fell back to 833. One lead: a [July 2024 notice](https://hfs.illinois.gov/medicalproviders/notices/notice.prn240715a.html) says hospital chemotherapy claims back to August 2023 would be adjusted, but not when.
 - **Illinois, state-paid prescriptions, 2025:** they fell 27% from Q1 to Q3 2025 (495,000 to 363,000), while managed care fell 2%. Approval checks for state-paid prescriptions were off from February 2024 and [came back on April 29, 2025](https://hfs.illinois.gov/medicalproviders/notices/notice.prn250422a.html). The timing fits; not confirmed.
 - **Illinois, Hemlibra, Q4 2025:** the jump is mostly rows that were hidden or reported $0 the quarter before.
-- **Illinois, Stelara:** 3 units per prescription, against 1 elsewhere, because its IV vials are counted in milliliters.
+- **Illinois, Stelara:** 3 units per prescription, against 1 elsewhere, because its IV vials are counted in milliliters. No longer flagged since units are compared per drug code.
 - **Other states, Q2 2026:** the same kind of all-drug fall in NJ (44%), ME (36%), PA (33%), KS (32%), NV, KY, OH, MN, CA, IA and IN (15 to 18%). Late reporting is one possible cause.
 - **Illinois, Trulicity and Ozempic:** Illinois uses about four times the typical state's Trulicity per person and a sixth of its Ozempic injections (Q1 2026). This fits its drug lists: in every version since March 2025, Trulicity is preferred and Ozempic injections are not.
 - **Minnesota, Q2 2024:** fee-for-service rows fell to 19% of the state's median. Likely missing data; not confirmed.

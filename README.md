@@ -4,7 +4,7 @@ Two agents that audit and explain Medicaid drug spending data. The first works o
 
 It covers every drug Illinois Medicaid pays for. No drug is singled out: each report leads with whatever moved most that quarter.
 
-> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The audit agent and its handoff to the insight agent are written. The audit agent has its final score: on 14 cases it had never seen, it released no wrong numbers, against 2 for the simple SQL rules ([results](#final-score)). It has also reviewed the 92 real held numbers: 71 now wait for a person ([first audit](#first-audit)). The insight agent and report page are not built; see [Phases](#phases).
+> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The audit agent and its handoff to the insight agent are written. The audit agent has its final score: on 14 cases it had never seen, it released no wrong numbers, against 2 for the simple SQL rules ([results](#final-score)). It has also reviewed the real held numbers: 90.4% of Q1 2026 spending is approved, and 68 cases wait for a person ([first audit](#first-audit)). The insight agent and report page are not built; see [Phases](#phases).
 
 ## Why
 
@@ -40,7 +40,7 @@ flowchart TD
 3. **Metrics:** build the metrics in dbt.
 4. **SQL checks:** flag odd numbers. Flagged numbers are held immediately. See [Checks](#checks).
 5. **Collect documents:** code checks official sites for new notices, saves the relevant ones and matches them to the flags. See [Document library](#document-library).
-6. **Audit agent:** starts only when the pipeline has completed, and reviews Illinois only, to keep costs low. On the dashboard, other states' held numbers stay out of the comparisons. Code gathers the basic evidence for each held number, and each number is its own case. When a whole state is held for one reason, that is one case, not hundreds. The agent investigates each case with SQL first, then the document library, and searches online only as a last resort. Every flagged number gets its own result: real change (approved), data error or unclear.
+6. **Audit agent:** starts only when the pipeline has completed, and reviews Illinois only, to keep costs low. On the dashboard, other states' held numbers stay out of the comparisons. Code gathers the basic evidence. All the held quarters of one drug are one case, because they often have one story. When a whole state is held for one reason, that is one case, not hundreds. The agent investigates each case with SQL first, then the document library, and searches online only as a last resort. Every flagged number gets its own result: real change (approved), data error or unclear.
 7. **Handoff:** code passes on what the audit agent found. See [Handoff](#handoff-from-the-audit-agent-to-the-insight-agent).
 8. **Insight agent:** starts only then. It tells the story behind the approved numbers, cites its sources and recommends next steps. It doesn't check the numbers again.
 
@@ -54,7 +54,7 @@ flowchart TD
 **Held numbers must not distort approved ones:**
 - A total is approved only if enough of the spend behind it is approved.
 - A change counts as approved only if the number is approved in both quarters.
-- Held movement is always shown beside approved movement. The checks hold the biggest movers on purpose, so approved numbers alone can point the wrong way: in Q1 2026 they are up $7.8 million in a year, while reported spending fell $14.1 million.
+- Held movement is always shown beside approved movement. The checks hold the biggest movers on purpose, so approved numbers alone can point the wrong way: in Q1 2026 they are up $4.0 million in a year, while reported spending fell $14.1 million.
 - The insight agent may say a total rose or fell only if the held changes, added together, are too small to turn it around, and the reported totals point the same way.
 - The insight agent is told what is held, but not the values.
 - When a person approves a held number, the insight agent runs again.
@@ -120,8 +120,8 @@ A run downloads only files that changed, keeps every version in `data/raw/`, and
 **How one case works** (`agent/investigate.py`)
 1. **Code gathers the evidence** (`packet.py`): the drug's history, the rows behind the number, other states, similar drugs, the whole state's totals, the drug list and matching notices.
 2. **The agent decides**, or asks for more with a read-only query, a notice search or a notice. It gets 8 replies at most.
-3. **It cites at least two figures**, each one cell of a table. Code looks up every one again. If one is wrong, the agent has one more try; after that the case goes to a person.
-4. **Code tests every approval against its own reason** (`checks.py`). A "price change" must also show in other states or the national price, a cause that moved less than 10% explains nothing, a "switch" needs another drug of the same type to gain the patients, and a "coverage change" needs a drug list change or a notice that names the drug. If large rows vanished while most states still report them, no reason is enough. These checks can stop an approval but never make one.
+3. **It cites at least two figures**, each one cell of a table. Code looks up every one again. If one is wrong, the agent has one more try; after that the number goes to a person.
+4. **Code tests every approval against its own reason** (`checks.py`). A "price change" must also show in other states or the national price, a cause that moved less than 10% explains nothing, a "switch" needs another drug of the same type to gain the patients, a "coverage change" needs a drug list change or a notice that names the drug, and a "new drug" must be first reported within the past year, growing in at least five other states, and cost about the same there. If large rows vanished while most states still report them, no reason is enough. These checks can stop an approval but never make one.
 
 A cut-off reply, a refusal, a limit or no answer all end the same way: the number stays held for a person. The agent can't open files, change data or see the simple rules' answers.
 
@@ -145,12 +145,13 @@ Decisions are saved in `ops.decisions`, outside dbt, so a pipeline run never los
 ```bash
 .venv/bin/python -m agent.run --dry-run   # how many cases, and a rough cost. Free
 .venv/bin/python -m agent.run             # review the held numbers. This is a paid service
+.venv/bin/python -m agent.run --again Humira   # review what the agent decided about a drug once more. Paid
 .venv/bin/python -m agent.human --list    # what waits for a person. Free
 .venv/bin/python -m agent.human           # settle those numbers, one at a time. Free
 .venv/bin/python -m agent.handoff         # show what the insight agent would get. Free
 ```
 
-The audit takes the newest quarter that isn't held as a whole, any later quarter that is (as one case), and held numbers from the year before that belong to the drugs that moved most. Today that is 92 cases.
+The audit takes the newest quarter that isn't held as a whole, any later quarter that is (as one case), and held numbers from the year before that belong to the drugs that moved most. A number is reviewed again only if it changed or other checks flag it, or with `--again`, which never touches a person's decision.
 
 **Human review:** `agent.human` shows one number at a time, the newest quarter first and the largest amounts first. Each comes with why it was flagged, what the simple rules say, and the agent's answer with its figures. You approve it, call it an error or skip it, and you can open the full evidence tables.
 - It says when 90% is approved. You can stop there: what you skip stays held and out of the insights.
@@ -290,7 +291,7 @@ Three layers, from the whole file down to single numbers. Limits are starting po
 | `zero_spend` | It includes a row with prescriptions but $0 of spending |
 | `cost_per_prescription` | A prescription costs over 3 times, or under a third of, what it does in the typical state |
 | `price_vs_nadac` | Price is more than 25% from the national average cost, and more than 25% from what the typical state pays against it |
-| `units_per_prescription` | Quantity is more than 40% from the typical state |
+| `units_per_prescription` | Quantity is more than 40% from what other states have for the same drug codes, in this state's mix of codes. A code that fewer than 5 states report is compared as part of the whole drug |
 | `spend_change` | Spending moved more than 50% from last quarter, or by at least 0.5% of everything the state spends on drugs, or by more than 30% and at least 30 points more or less than in the typical state |
 | `missing_row` | A drug code and payment type that had $250,000 or more last quarter has no row at all now |
 | `spend_from_nothing` | Spending follows a quarter with none visible |
@@ -333,7 +334,7 @@ What needs fixing or attention, sorted by dollars affected. Each finding has a c
 
 It shows the latest quarter with at least 90% of Illinois's spend approved after the audit. The share approved is always visible, so a partial total isn't mistaken for the full one.
 
-**Where that stands, before any audit:** Q1 2026 is 88.5% approved, so clearing some of its 83 held numbers would pass it. Q2 2026 is fully held, because prescriptions for all drugs fell 29%. That problem would lead the error report.
+**Where that stands:** Q1 2026 is 90.4% approved, so the insight agent can cover it. Q2 2026 is fully held, because prescriptions for all drugs fell 29%. That problem will lead the error report.
 
 ### 3. Story and recommendations
 
@@ -418,6 +419,7 @@ The whole system (Haiku with documents, plus the thin Sonnet layer) against the 
 - **The whole system is below the 80% goal by design.** The agent was right about Januvia and Humira, but both are over $5 million, so code sent them to a person.
 - **The two misses:** one missing month of Invega, which it called unclear, so a person gets it; and a jump in Remodulin's price, which it called an error although the evidence doesn't settle it. Both numbers stay held.
 - **Sonnet looked at 4 cases and changed none of them.** It was 80% of the cost.
+- **This score is for the version of 2026-12-28, before the [three fixes](#three-fixes-after-the-first-audit).** The final cases can be used only once, so the current version has no score of its own. The simple rules score the same as before.
 
 ### First audit
 
@@ -439,9 +441,34 @@ The 92 real held numbers, reviewed on 2026-12-28 for $0.44:
 | Over $5 million | 7 |
 
 - **The test cases didn't predict this.** There, code turned down no approval except those over $5 million. The real cases are mostly smaller and messier, which is probably why.
-- **Few of them matter for the report.** Q1 2026 is 89.3% approved, and either of the two largest, Jardiance or Eliquis, would take it past 90%.
-- **At least two of the 15 "errors" are false alarms.** Stelara shows about 3 units per prescription, against 1 in the typical state, because Illinois uses more of a drug code that is counted in small units. Other states report about 70 units per prescription for that code too. The agent couldn't see that, and gave five quarters of the same pattern three different verdicts, because each quarter is its own case. The numbers stay held until a person approves them.
+- **Few of them mattered for the report.** Q1 2026 was 89.3% approved, and either of the two largest, Jardiance or Eliquis, would have taken it past 90%.
+- **At least two of the 15 "errors" are false alarms.** Stelara shows about 3 units per prescription, against 1 in the typical state, because Illinois uses more of a drug code that is counted in small units. Other states report about 70 units per prescription for that code too. The agent couldn't see that, and gave five quarters of the same pattern three different verdicts, because each quarter was its own case.
 - **It can read too much into a date.** It took March 2025, the date of the oldest saved drug list, for a change in coverage of Humira and Vraylar. Both were held because they are over $5 million, which hid the weak reason. The review command now checks the reason again and warns about it.
+
+### Three fixes after the first audit
+
+| Problem | Fix |
+|---|---|
+| A state that uses more of a code counted in small units looked wrong (Stelara) | Units per prescription are compared code by code |
+| Quarters of one drug got different verdicts | They are one case |
+| No cause fit a drug that had just been launched | A new cause, "new drug", which the simple rules also know |
+
+What was already on the first saved drug list is now shown as "already there", not with a start date.
+
+The agent then reviewed the 18 affected cases again, for $0.05:
+
+| | First audit | Now |
+|---|---|---|
+| Q1 2026 spending approved | 89.3% | **90.4%** |
+| Likely data errors | 15 | 11 |
+| Waiting for a person | 71 | 68 |
+
+- **Q1 2026 passed 90% because a check was wrong, not because someone reviewed more.** Stelara's $8.6 million is no longer flagged.
+- **The units check now holds 121 Illinois numbers instead of 167.** It dropped 64 that are normal for their codes and found 18 that comparing whole drugs had hidden, such as Zubsolv.
+- **"New drug" released four numbers:** Yeztugo, Sephience, Modeyso and Jascayd. Code turned it down for Voyxact, because other states' values are still hidden.
+- **One earlier approval was wrong to rely on.** Vyjuvek had been approved as a change in use, but Illinois reports 3.7 units per prescription and other states 1.2. It waits for a person now.
+- **Humira got less certain.** Reviewed alone, its fall in Q3 2025 was put down to patients moving to Simlandi. Reviewed together with Q2, the agent calls both unclear. Both are over $5 million, so a person decides either way.
+- **The same evidence can get two answers.** The first audit called all of Q2 2026 a data error (part of the state's data is missing). This time, with the same tables, the agent called it unclear. It stays held.
 
 **Insight checks:** every figure is correct, the cited source supports the claim, the story adds something the charts don't show, and the recommendation follows from the evidence.
 
