@@ -45,6 +45,13 @@ def connect(data_dir: Path) -> duckdb.DuckDBPyConnection:
         create table if not exists ops.audits (
             run_id varchar primary key, quarter varchar, started_at timestamptz, finished_at timestamptz,
             status varchar, detail varchar, model varchar, cases integer, cost_usd double)""")
+    # What the insight agent wrote. Figures are kept as pointers to table cells, and looked up again for every page.
+    con.execute("""
+        create table if not exists ops.stories (
+            written_at timestamptz default now(), run_id varchar, quarter varchar, model varchar,
+            mark varchar,     -- what they were written from: if it is the same, they are reused
+            stories varchar, dropped varchar,  -- JSON
+            cost_usd double)""")
     con.execute("""
         create table if not exists ops.runs (
             run_id varchar primary key, started_at timestamptz,

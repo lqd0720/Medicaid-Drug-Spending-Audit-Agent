@@ -309,6 +309,30 @@ function attention() {
     data.file_notes.length === 0 && el("p", { class: "quiet after" }, "The file checks found nothing to report.")];
 }
 
+// ---------- What it means ----------
+// The insight agent's words. Code filled in every figure and set how sure each cause may sound.
+const LABELS = { confirmed: ["Confirmed cause", "An official source backs it."], likely: ["Likely cause", "The figures support it, but no official source confirms it."],
+  possible: ["Possible cause", "Nobody has reviewed why this happened."] };
+const listed = (names) => new Intl.ListFormat("en", { type: "conjunction" }).format(names);
+function story(s) {
+  const [label, note] = LABELS[s.label];
+  return el("article", { class: "card story" }, el("h3", {}, s.title), el("p", {}, s.what_changed),
+    el("div", { class: "cause " + s.label }, el("h4", {}, label), el("p", {}, s.why), el("p", { class: "quiet" }, s.causes.length ? `The review found: ${s.causes.join("; ")}. ${note}` : note)),
+    el("h4", {}, "Other states"), el("p", {}, s.comparison), el("h4", {}, "Next"), el("p", {}, s.next_step),
+    s.in_review.map((r) => el("p", { class: "quiet" }, `Still in review and left out: ${r.drug}, ${listed(r.quarters)}.`)),
+    more("Figures and sources", table(["Drug", "Figure", "Where", "When", "Value"], s.figures.map((f) => [f.about, upper(f.what), upper(f.where), f.when || "", f.text])),
+      s.sources.length > 0 ? el("ul", {}, s.sources.map((x) => el("li", {}, el("a", { href: /^https?:/.test(x.url) ? x.url : undefined }, x.title), `, ${day(x.published + "T12:00")}`)))
+        : el("p", { class: "quiet" }, "The figures come from the CMS files named below. No official notice was found.")));
+}
+function stories() {
+  const { written, stories: all, outdated } = data.insight, command = "python -m agent.insight";
+  if (!all.length) return el("p", { class: "lead" }, !written ? `No stories have been written about ${name(data.quarter)} yet. Run ${command}.`
+    : outdated ? `The stories about ${name(data.quarter)} no longer fit the numbers, so they aren't shown. For new ones, run ${command}.` : `The insight agent found no story about ${name(data.quarter)} that passed the checks.`);
+  return [el("p", { class: "lead" }, "An AI agent wrote these from approved numbers only. Code filled in every figure and set how sure each cause may sound. Read them as leads to check, not as findings."),
+    el("div", { class: "stories" }, all.map(story)),
+    outdated > 0 && el("p", { class: "quiet after" }, `${count(outdated, "more story", "more stories")} no longer fit the numbers and ${outdated === 1 ? "isn't" : "aren't"} shown. For new ones, run ${command}.`)];
+}
+
 // ---------- The page ----------
 const banner = () => data.planted && el("p", { class: "banner" }, "Demo: this data contains planted errors. Don't use these numbers.");
 const show = (...parts) => document.getElementById("page").replaceChildren(...parts.flat(Infinity).filter(Boolean));
@@ -331,7 +355,7 @@ function report() {
         + `The charts show ${name(data.quarter)}, the newest quarter with at least ${percent(data.min_approved, false)} of spending approved.`),
       tiles(), el("div", { class: "grid" }, trend(), movers(), el("div", { class: "stack" }, types(), trust()), el("div", { class: "stack" }, bridge(), compared())),
       el("h2", {}, "What it means"),
-      el("p", { class: "lead" }, "The insight agent hasn't written this part yet. It will use approved numbers only.")],
+      stories()],
     el("footer", {}, el("p", {}, "Spending is what Medicaid paid for drugs before makers' rebates, so the final cost is lower. CMS hides counts under 11, so small drugs can be missing."),
       el("p", {}, "Other states' numbers haven't been reviewed. The typical state is the middle one, so a few wrong numbers can't move it much."),
       el("p", {}, "Source: Centers for Medicare & Medicaid Services, State Drug Utilization Data and National Average Drug Acquisition Cost.")));

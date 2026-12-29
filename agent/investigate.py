@@ -52,7 +52,7 @@ class Budget:
 def most(model: settings.Model, tokens: int) -> float:
     """The most a call can cost with a prompt of up to this many tokens: all of it new, and the longest reply."""
     _, written, _, out = model.prices
-    return (tokens * written + settings.MAX_TOKENS * out) / 1e6
+    return (tokens * written + model.max_tokens * out) / 1e6
 
 
 def cost(model: settings.Model, usage) -> float:
@@ -194,7 +194,7 @@ def investigate(client, con, case_id: str, numbers: list[dict], budget: Budget, 
         spent = 0.0
         try:
             reply = client.messages.create(
-                model=model.id, max_tokens=settings.MAX_TOKENS, output_config={"effort": model.effort},
+                model=model.id, max_tokens=model.max_tokens, output_config={"effort": model.effort},
                 system=[{"type": "text", "text": system(notices, model), "cache_control": {"type": "ephemeral"}}],
                 cache_control={"type": "ephemeral"}, tools=tools(notices), messages=messages)
             spent = cost(model, reply.usage)

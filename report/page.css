@@ -55,6 +55,16 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--link)
 details ul { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
 details > p { font-size: 13px; margin-top: 6px; max-width: 75ch; }
 
+/* Stories */
+.stories { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; align-items: start; }
+.story h3 { font-size: 17px; margin-bottom: 8px; text-wrap: balance; }
+.story h4 { font-size: 13px; font-weight: 600; margin: 12px 0 2px; }
+.story > p.quiet { font-size: 13px; margin-top: 10px; }
+.cause { border-left: 3px solid var(--gray); padding-left: 12px; margin: 12px 0; }
+.cause.likely, .cause.confirmed { border-color: var(--blue); }
+.cause h4 { margin-top: 0; }
+.cause .quiet { font-size: 13px; margin-top: 4px; }
+
 /* Charts */
 .note { font-size: 13px; color: var(--ink-2); margin: 2px 0 10px; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--ink-2); margin: 0 0 10px; }

@@ -231,6 +231,7 @@ def run(data_dir: Path, drug: str | None = None, only_list: bool = False, read=i
         with duckdb.connect(str(db), read_only=True) as con:
             approved, total = con.execute(share, [quarter]).fetchone()
         print(f"{quarter}: {approved / total:.1%} of spending is approved now.")
+        print("The stories on the page don't know about this yet. For new ones, about a cent: python -m agent.insight")
         refresh(data_dir)
     return 0
 

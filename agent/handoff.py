@@ -2,14 +2,16 @@
 
 - Numbers released after a review: the cause, the figures behind it and any notice.
 - Numbers still held: the drug, the quarter and why. Never a value.
-- Large changes that no reviewed cause accounts for: the same evidence tables the audit agent uses.
+- The largest changes over a year: the same evidence tables the audit agent uses.
 
+Every figure is one cell of a numbered table, so the insight agent can point to it and code can fill it in.
 Only facts code can look up are passed. The first agent's own sentences stay in the error report, because they
 may quote held figures. Every figure is looked up again in data where held numbers are blank; one that
 no longer matches is left out.
 """
 import argparse
 import json
+import re
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -22,7 +24,7 @@ from . import settings
 from .causes import ALL_CAUSES
 from .checks import dates, same
 from .data import BadQuery, open_data, query
-from .packet import background, shift
+from .packet import Table, background, clearer, shift
 from .run import top_changes, whole_quarters
 
 # Checks about how much was spent. A cause found for another check, such as units per prescription, doesn't explain a change in spending.
@@ -77,9 +79,12 @@ def ready(con) -> str:
                    + ", ".join(f"{q} {s:.1%}" for q, s in shares.items()))
 
 
-def reason(con, masked, d: dict) -> dict:
-    """One released number: its cause, and the figures that still match when held numbers are blank."""
-    figures, cited = [], json.loads(d["evidence"])
+def reason(con, masked, d: dict, quarter: str) -> dict:
+    """One released number: its cause, and the figures that still match when held numbers are blank.
+
+    Figures from after the report's quarter are dropped: the report isn't about them."""
+    later = lambda e: e["column"].endswith("_after") or bool(re.fullmatch(r"\d{4}-Q\d", e["row"])) and e["row"] > quarter
+    figures, cited = [], [e for e in json.loads(d["evidence"]) if not later(e)]
     for e in cited:
         try:
             if any(same(r[0], e["value"]) for r in query(masked, e["sql"])[1]):
@@ -114,9 +119,65 @@ def accounted_for(con, moved: list[dict], reasons: list[dict], first: str) -> se
     return out
 
 
-def build(db: Path) -> dict:
+def over_a_year(con, quarter: str, drugs: list[str]) -> dict[str, dict]:
+    """How prescriptions and price moved in a year, in Illinois and the typical state. The metrics have these from
+    quarter to quarter only. The price is compared product by product, the same way as there.
+
+    drugs: only ones that are approved in both quarters, because this reads the data with nothing blanked."""
+    return {r["drug"]: r for r in rows(con, """
+        with codes as (
+            select n.state, d.drug, n.ndc, year(n.quarter_start) || '-Q' || quarter(n.quarter_start) as quarter, n.units, n.prescriptions, n.spend::double as spend
+            from int_ndc_quarter n join int_drugs d using (ndc) where n.version_recency = 1 and n.state <> 'XX' and list_contains(?::varchar[], d.drug)),
+        now as (select * from codes where quarter = ?), before as (select * from codes where quarter = ?),
+        price as (
+            select a.state, a.drug, 100 * (sum(a.spend / a.units * (a.units + b.units)) / sum(b.spend / b.units * (a.units + b.units)) - 1) as price
+            from now a join before b using (state, ndc) where a.units > 0 and b.units > 0 and b.spend > 0 group by all),
+        used as (
+            select state, drug, 100 * (a.n / nullif(b.n, 0) - 1) as used
+            from (select state, drug, sum(prescriptions) as n from now group by all) a join (select state, drug, sum(prescriptions) as n from before group by all) b using (state, drug))
+        select drug, max(used) filter (state = ?) as used, max(price) filter (state = ?) as price,
+            median(used) filter (state <> ?) as typical_used, median(price) filter (state <> ?) as typical_price
+        from used left join price using (state, drug) group by drug""", drugs, quarter, shift(quarter, -4), *[FOCUS_STATE] * 4)}
+
+
+def cell(v, places: int = 1):
+    return None if v is None else round(float(v), places)
+
+
+def overview(con, quarter: str, total: dict, moved: list[dict], reasons: list[dict], explained: set[str]) -> list[Table]:
+    """The tables about the whole state, before the ones about single drugs."""
+    settled = lambda p: total[f"last_{p}_direction_is_clear"]
+    changes = Table("", f"All drugs in Illinois, {quarter}, counting only drugs approved in both quarters. A change that says not settled could "
+                    "still turn around once the held numbers are reviewed, so don't say whether it rose or fell",
+                    "", ["against", "spend_change_millions", "spend_change_pct", "typical_spend_change_pct"],
+                    [(f"last {p}", *((cell(total[f"change_from_last_{p}"] / 1e6), cell(100 * total[f"change_from_last_{p}_pct"])) if settled(p) else ("not settled",) * 2),
+                      cell(100 * total[f"typical_change_from_last_{p}_pct"])) for p in ("quarter", "year") if total[f"change_from_last_{p}"] is not None])
+    cause = lambda d: ", ".join(r["id"] for r in reasons if r["drug"] == d and r["explains_spending"]) if d in explained else "not reviewed"
+    pct = lambda v: None if v is None else cell(100 * v)
+    year = over_a_year(con, quarter, [m["drug"] for m in moved])
+    yearly = lambda d, k: cell(year.get(d, {}).get(k))
+    largest = Table("", f"The largest approved changes over a year, {quarter} against {shift(quarter, -4)}. Every change in this table is from a year before. "
+                    "price_change compares the same products. reviewed_cause points to the causes below",
+                    "", ["drug", "spend_millions", "spend_change_millions", "spend_change_pct", "prescriptions_change_pct", "price_change_pct",
+                         "typical_spend_change_pct", "typical_prescriptions_change_pct", "typical_price_change_pct", "reviewed_cause"],
+                    [(m["drug"], cell(m["spend"] / 1e6), cell(m["change_from_last_year"] / 1e6), pct(m["change_from_last_year_pct"]), yearly(m["drug"], "used"), yearly(m["drug"], "price"),
+                      pct(m["typical_change_from_last_year_pct"]), yearly(m["drug"], "typical_used"), yearly(m["drug"], "typical_price"), cause(m["drug"])) for m in moved], span="year")
+    types = Table("", "The types of drug whose spending moved most over a year, where held numbers can't turn the change around. Only approved spending is counted",
+                  "", ["drug_type", "spend_millions", "spend_change_millions", "spend_change_pct", "typical_spend_change_pct"],
+                  [(x["name"], cell(x["spend"] / 1e6), cell(x["change_from_last_year"] / 1e6), pct(x["change_from_last_year_pct"]), pct(x["typical_change_from_last_year_pct"]))
+                   for x in rows(con, """select name, approved_spend as spend, change_from_last_year, change_from_last_year_pct, typical_change_from_last_year_pct from dashboard_summary
+                       where level = 'type' and quarter = ? and last_year_direction_is_clear and change_from_last_year <> 0 and name not in ('All other drugs')
+                       order by abs(change_from_last_year) desc, name limit 8""", quarter)], span="year")
+    figures = Table("", "Figures behind the reviewed causes. at is the row they come from: a quarter, a product (r1) or another drug", "",
+                    ["figure", "cause", "drug", "quarter", "measure", "at", "value"],
+                    [(f"{r['id']}.{i}", r["id"], r["drug"], r["quarter"], clearer(f["column"]), f["row"], f["value"] or None) for r in reasons for i, f in enumerate(r["figures"], 1)])
+    return [t for t in (changes, largest, types, figures) if t.rows]
+
+
+def build(db: Path, quarter: str | None = None) -> dict:
+    """What to pass on. With a quarter, for checking stories already written: it doesn't ask whether the agent may start."""
     with duckdb.connect(str(db), read_only=True) as con:
-        quarter = ready(con)
+        quarter = quarter or ready(con)
         first, top = shift(quarter, -4), top_changes(con, quarter)
         masked = open_data(db, approved_only=True)
         in_scope = "s.state = ? and (s.quarter = ? or (list_contains(?::varchar[], s.drug) and s.quarter between ? and ?))"
@@ -128,7 +189,10 @@ def build(db: Path) -> dict:
             where s.status = 'approved' and s.flags > 0 and d.verdict = 'approve' and d.decided_by = s.decided_by and {in_scope}
             qualify row_number() over (partition by s.drug, s.quarter order by d.decided_at desc) = 1
             order by s.quarter desc, s.spend desc, s.drug""", *scope)
-        reasons = [reason(con, masked, d) for d in released]
+        reasons = [{"id": f"c{i}"} | reason(con, masked, d, quarter) for i, d in enumerate(released, 1)]
+        # Patients who left one drug went to another, so what is held about that one matters too
+        partners = sorted({r["other_drug"] for r in reasons if r["other_drug"]} - set(top))
+        scope[2] = top + partners
         held = [{"drug": h["drug"], "quarter": h["quarter"],
                  "why": WHY_HELD.get(h["held_because"]) or error(h)}
                 for h in rows(con, f"""select s.drug, s.quarter, s.held_because, s.cause, s.decided_by, {DECIDED} as model from number_status s
@@ -137,39 +201,44 @@ def build(db: Path) -> dict:
             why = error(x) if x["verdict"] == "data error" else WHY_HELD["needs a person" if x["verdict"] else "not reviewed"]
             held.insert(0, {"drug": None, "quarter": q, "why": why})
         change = """name as drug, spend, approved_share, change_from_last_quarter, change_from_last_quarter_pct, last_quarter_direction_is_clear,
-            change_from_last_year, change_from_last_year_pct, last_year_direction_is_clear, typical_change_from_last_year_pct"""
+            change_from_last_year, change_from_last_year_pct, last_year_direction_is_clear, typical_change_from_last_year_pct, typical_change_from_last_quarter_pct"""
         total, = rows(con, f"select {change} from dashboard_summary where level = 'state' and quarter = ?", quarter)
         moved = rows(con, f"""select {change} from dashboard_summary where level = 'drug' and quarter = ? and list_contains(?::varchar[], name)
             and change_from_last_year <> 0 order by abs(change_from_last_year) desc""", quarter, top)
         explained = accounted_for(con, moved, reasons, first)
+        tables = overview(con, quarter, total, moved, reasons, explained)
+        for drug, brief in [(m["drug"], False) for m in moved] + [(d, True) for d in partners]:
+            tables += background(masked, drug, quarter, brief)
+        for i, t in enumerate(tables, 1):
+            t.id = f"T{i}"
     return {"state": FOCUS_STATE, "quarter": quarter, "total": total, "changes": moved, "reasons": reasons, "held": held,
-            "evidence": {m["drug"]: background(masked, m["drug"], quarter) for m in moved if m["drug"] not in explained}}
+            "explained": sorted(explained), "tables": {t.id: t for t in tables}}
 
 
 def text(h: dict) -> str:
     """The same content as the insight agent reads it."""
-    money = lambda v: "unknown" if v is None else f"{'-' if v < 0 else ''}${abs(v) / 1e6:,.1f} million"
-    pct = lambda v: "unknown" if v is None else f"{v:+.1%}"
-    t, q = h["total"], h["quarter"]
-    direction = lambda period: "" if t[f"last_{period}_direction_is_clear"] else ". Don't say it rose or fell: held numbers could turn it around"
-    out = [f"# Illinois Medicaid drug spending, {q}", f"{t['approved_share']:.1%} of the quarter's spending is approved. Changes count only drugs approved in both quarters.",
-           f"- Change from last quarter: {money(t['change_from_last_quarter'])} ({pct(t['change_from_last_quarter_pct'])}){direction('quarter')}",
-           f"- Change from last year: {money(t['change_from_last_year'])} ({pct(t['change_from_last_year_pct'])}){direction('year')}",
-           "", "# Largest approved changes over a year", "drug | spend | change | change in % | typical state's change in %",
-           *(f"{m['drug']} | {money(m['spend'])} | {money(m['change_from_last_year'])} | {pct(m['change_from_last_year_pct'])} | {pct(m['typical_change_from_last_year_pct'])}" for m in h["changes"]),
-           "", "# Reviewed causes", "Each one is about its own quarter against the quarter before, and only the checks named. Never make one sound more certain than it is here."]
+    tables = list(h["tables"].values())
+    general, single = [t for t in tables if t.drug is None], [t for t in tables if t.drug is not None]
+    out = [f"# Illinois Medicaid drug spending, {h['quarter']}", f"{h['total']['approved_share']:.1%} of the quarter's spending is approved.",
+           *(f"\n{t.text()}" for t in general),
+           "", "# Reviewed causes", "Each one is about its own quarter against the quarter before. Never make one sound more certain than it is here."]
     for r in h["reasons"]:
-        out += [f"- {r['drug']}, {r['quarter']} (flagged by {', '.join(r['checks'])}): {r['meaning']}" + (f"; other drug: {r['other_drug']}" if r["other_drug"] else "") + f". Certainty: {r['certainty']}",
-                *(f"  - {f['column']} = {f['value'] or 'blank'} for {f['row']} ({f['table'].split('. ')[0]})" for f in r["figures"]),
-                *([] if r["figures"] else ["  - Its figures rest on numbers that are held, so they aren't shown" if r["figures_left_out"] else "  - No figures were recorded with it"]),
-                *(f"  - Drug list: {x['form']} {x['status']} since {x['since']}" + (f" ({x['note']})" if x["note"] else "") + f" {x['url']}" for x in r["drug_list"]),
-                *(f"  - Notice {n['doc_id']}, {n['published']}, {n['title']}: \"{n['quote']}\" {n['url']}" for n in r["notices"])]
-    out += ["", "# Held back", "Don't guess their values or build a story on them. You may say that they are under review.",
-            *(f"- {x['drug'] or 'Every drug'}, {x['quarter']}: {x['why']}" for x in h["held"])]
-    if h["evidence"]:
-        out += ["", "# Background for large changes that no reviewed cause accounts for",
-                "No one has reviewed why these moved over the year. Call any cause you find here a possible explanation. A blank figure, or the word held, is a number under review, not a zero."]
-        out += [f"\n# {drug}\n{tables}" for drug, tables in h["evidence"].items()]
+        out += [f"- {r['id']}: {r['drug']}, {r['quarter']} (flagged by {', '.join(r['checks'])}): {r['meaning']}" + (f"; other drug: {r['other_drug']}" if r["other_drug"] else "")
+                + f". Certainty: {r['certainty']}" + ("" if r["explains_spending"] else ". It doesn't explain a change in spending"),
+                *([] if not r["figures_left_out"] else [f"  - {'Its figures' if not r['figures'] else 'Some of its figures'} rest on numbers that are held, so they aren't shown"]),
+                *(f"  - {t.drug}'s own quarters are in {t.id}. Use them to show where the patients went" for t in single
+                  if t.drug == r["other_drug"] and t.columns[0] == "quarter" and "spend_millions" in t.columns),
+                *([] if r["figures"] or r["figures_left_out"] else ["  - No figures were recorded with it"]),
+                *(f"  - Drug list: {x['form']} {x['status']} since {x['since']}" + (f" ({x['note']})" if x["note"] else "") for x in r["drug_list"]),
+                *(f"  - Notice {n['doc_id']}, {n['published']}, {n['title']}: \"{n['quote']}\"" for n in r["notices"])]
+    waiting = {}
+    for x in h["held"]:
+        waiting.setdefault((x["quarter"], x["why"]), []).append(x["drug"] or "every drug")
+    out += ["", "# Held back", "Don't guess their values or build a story on them. A blank figure, or the word held, is a number under review, not a zero.",
+            *(f"- {q}, {why}: {', '.join(drugs)}" for (q, why), drugs in waiting.items())]
+    if single:
+        out += ["", "# Background on the drugs that moved most", "Unless a reviewed cause covers the change, no one has reviewed why it happened, and any cause you find is only a possible explanation.",
+                *(f"\n{t.text()}" for t in single)]
     return "\n".join(out)
 
 

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import duckdb
 
-from agent import settings
+from agent import insight, settings
 from agent.causes import ALL_CAUSES
 from agent.checks import same
 from agent.data import BadQuery, open_data, query
@@ -230,12 +230,13 @@ def page_data(data_dir: Path) -> dict:
         no_charts = f"the last audit didn't finish ({audit[0]['detail'] or 'it was cut off'})" if audit and audit[0]["status"] != "complete" else \
             None if enough else f"no quarter has {settings.MIN_APPROVED:.0%} of its spending approved. {name(audited)} has {shares[audited]:.1%}"
         older, = con.execute("select count(*) from number_status where state = ? and quarter < ? and held_because = 'not reviewed'", [FOCUS_STATE, audited]).fetchone()
+        stories = {"written": None, "stories": [], "outdated": 0} if no_charts else insight.for_page(data_dir / "audit.duckdb", shown)
         return {
             "state": STATE_NAME, "quarter": shown, "audited": audited, "audited_share": shares[audited], "min_approved": settings.MIN_APPROVED,
             "made": made, "data_from": last[0]["finished_at"], "planted": planted, "failed": None, "no_charts": no_charts, "file_notes": file_notes(con),
             "whole": whole(con, data, audited), "errors": [x for x in held if x["is_error"]], "waiting": [x for x in held if not x["is_error"]],
             "older_unreviewed": older, "released": released(con), "dashboard": None if no_charts else dashboard(con, shown),
-            "stories": [],  # the insight agent fills this in
+            "insight": stories,
         }
 
 

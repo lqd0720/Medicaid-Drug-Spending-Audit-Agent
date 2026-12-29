@@ -133,8 +133,10 @@ def test_the_handoff_passes_causes_and_never_a_held_value(cms, model):
     assert {f["column"] for f in reason["figures"]} == {"spend_change_pct", "price_change_pct"}
     assert reason["notices"][0]["url"] == "https://illinois.gov/a"
     assert {"drug": "Ozempic", "quarter": LAST, "why": "likely data error: spending is wrong for the quantity"} in h["held"]
-    # Wegovy's fall is explained and Ozempic is held. Zepbound's yearly change is approved but unexplained: it gets the background
-    assert "Zepbound" in h["evidence"] and not {"Wegovy", "Ozempic"} & set(h["evidence"])
+    # Wegovy's fall is explained and Ozempic is held. Zepbound's yearly change is approved but unexplained
+    background = {t.drug for t in h["tables"].values()} - {None}
+    assert "Zepbound" in background and "Ozempic" not in background and h["explained"] == ["Wegovy"]
+    assert not [t.title for t in h["tables"].values() for r in t.rows if t.columns[0] == "quarter" and r[0] > h["quarter"]]
     assert {"drug": "Zepbound", "quarter": "2025-Q4", "why": "waiting for a person to review"} in h["held"]
     assert "possible explanation" in handoff.text(h)
     # The held numbers, in every form the tables could show them, and the agent's own sentences, which quote one
@@ -270,7 +272,7 @@ def test_an_official_source_always_comes_along(cms):
         con.execute("drop table if exists drug_status")
         con.execute("""create table drug_status as select 'Wegovy' as drug, 'SOPN' as form, 'not preferred' as status, null::varchar as note,
             unnest([date '2026-01-01', date '2025-04-01']) as first_listed, false as since_first_saved_list, 'https://illinois.gov/list' as url""")
-        r = handoff.reason(con, None, released)
+        r = handoff.reason(con, None, released, LAST)
     assert [(x["since"], x["url"]) for x in r["drug_list"]] == [("2026-01-01", "https://illinois.gov/list")]
     assert r["other_drug"] is None and r["notices"] == []  # neither belongs to this cause and drug
 

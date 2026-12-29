@@ -3,6 +3,7 @@
 Every table keeps its query and has a unique label in its first column. A figure the agent cites is one
 cell, so code can look it up again.
 """
+import re
 from dataclasses import dataclass, field
 
 from .data import STATE, query
@@ -16,6 +17,8 @@ class Table:
     columns: list[str]
     rows: list[tuple]
     numbers: tuple[str, ...] = ()  # which of the case's numbers it is about; empty for the agent's own queries
+    drug: str | None = None  # for the insight agent: the drug every row is about
+    span: str = "quarter"  # for the insight agent: what its changes are measured against, a quarter or a year earlier
 
     def text(self) -> str:
         if not self.rows:
@@ -115,7 +118,7 @@ def codes(con, case: Case, n: Number, back: int = 1) -> None:
         group by place, drug_code, payment_type order by place""", (n.id,))
 
 
-def others(con, case: Case, n: Number, back: int = 1) -> None:
+def same_type(con, case: Case, n: Number, back: int = 1, by: str = "prescriptions") -> None:
     before = shift(n.quarter, -back)
     add(con, case, f"Drugs of the same type as {n.drug} in Illinois, {before} to {n.quarter}, largest moves first", f"""
         select a.drug, b.prescriptions as prescriptions_before, a.prescriptions as prescriptions_now,
@@ -126,7 +129,11 @@ def others(con, case: Case, n: Number, back: int = 1) -> None:
         where a.state = '{STATE}' and a.quarter = '{n.quarter}' and a.drug <> {quote(n.drug)} and a.drug <> 'All other drugs'
             and a.drug_type = (select drug_type from drug_quarters where drug = {quote(n.drug)} limit 1)
             and a.drug_type not like 'Not on%' and a.prescriptions <> b.prescriptions
-        order by abs(a.prescriptions - b.prescriptions) desc, a.drug limit 8""", (n.id,))
+        order by abs(a.{by} - b.{by}) desc, a.drug limit 8""", (n.id,))
+
+
+def mirrored(con, case: Case, n: Number) -> None:
+    before = shift(n.quarter, -1)
     add(con, case, f"Drugs of any type whose spending moved by about the opposite amount of {n.drug} in {n.quarter}. "
         "A near-perfect match can mean one drug was filed under another. Only matches within 25% are listed", f"""
         with moves as (
@@ -240,7 +247,8 @@ def build(con, case_id: str, numbers: list[dict], with_notices: bool = True) -> 
     for n in case.numbers:
         if n.drug:
             codes(con, case, n)
-            others(con, case, n)
+            same_type(con, case, n)
+            mirrored(con, case, n)
             states(con, case, n)
         else:
             whole_state(con, case, n)
@@ -252,20 +260,44 @@ def build(con, case_id: str, numbers: list[dict], with_notices: bool = True) -> 
     return case
 
 
-def background(con, drug: str, quarter: str) -> str:
-    """For the insight agent: the same tables about a drug that moved over a year, without a question to answer."""
-    n = Number("n1", drug, quarter)
+def clearer(column: str) -> str:
+    """The insight agent took states_up_over_30_pct for prescriptions. It counts states by their spending."""
+    return re.sub(r"^states_(down|up)_over", r"states_spend_\1_over", column)
+
+
+def until(table: Table, quarter: str) -> Table:
+    """The same table without anything from after this quarter, which the report isn't about."""
+    if table.columns[0] == "quarter":
+        table.rows = [r for r in table.rows if r[0] <= quarter]
+    table.columns = [clearer(c) for c in table.columns]
+    table.title = re.sub(r", after is \d{4}-Q\d", "", table.title)
+    keep = [i for i, c in enumerate(table.columns) if not c.endswith("_after")]
+    table.columns, table.rows = [table.columns[i] for i in keep], [tuple(r[i] for i in keep) for r in table.rows]
+    return table
+
+
+def background(con, drug: str, quarter: str, brief: bool = False) -> list[Table]:
+    """For the insight agent: the same tables about a drug that moved over a year, without a question to answer.
+
+    brief is for a drug that only matters because patients moved to or from it."""
+    n = Number(drug, drug, quarter)
     case = Case("", [n])
     history(con, case, drug, ())
-    drug_list(con, case, drug, ())
-    codes(con, case, n, back=4)
-    others(con, case, n, back=4)
-    states(con, case, n)
-    # notice_links covers flagged numbers only, and this one may never have been flagged
-    add(con, case, f"Official notices that name {drug}, from {shift(quarter, -5)} to {quarter}", f"""
-        select doc_id, published, title from notices where contains(lower(title || ' ' || text), {quote(drug.lower())})
-            and year(published) || '-Q' || quarter(published) between '{shift(quarter, -5)}' and '{quarter}' order by published desc limit 5""")
-    return "\n\n".join(t.text() for t in case.tables.values() if t.rows)
+    if not brief:
+        drug_list(con, case, drug, ())
+        codes(con, case, n, back=4)
+        same_type(con, case, n, back=4, by="spend")  # a cheap drug's many prescriptions say little about spending
+        same = next(reversed(case.tables.values()))
+        same.span, same.title = "year", same.title + ". Only drugs with figures in both quarters are listed, so one that is missing may still have grown"
+        states(con, case, n)
+        # notice_links covers flagged numbers only, and this one may never have been flagged
+        add(con, case, f"Official notices that name {drug}, from {shift(quarter, -5)} to {quarter}", f"""
+            select doc_id, published, title from notices where contains(lower(title || ' ' || text), {quote(drug.lower())})
+                and year(published) || '-Q' || quarter(published) between '{shift(quarter, -5)}' and '{quarter}' order by published desc limit 5""")
+    tables = [until(t, quarter) for t in case.tables.values()]
+    for t in tables:
+        t.drug = drug
+    return [t for t in tables if t.rows]
 
 
 def text(case: Case) -> str:

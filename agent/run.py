@@ -2,7 +2,8 @@
 
 It takes, largest first: any whole quarter that is held, the held numbers of the newest other quarter, and
 held numbers from the year before that belong to the drugs that moved most. A number that already has a
-valid decision is skipped, so running it again on the same data costs nothing. --again reviews what the
+valid decision is skipped, so running it again on the same data costs nothing. When it finishes, the insight
+agent writes its stories (python -m agent.insight). --again reviews what the
 agent decided about a drug once more; it never touches a person's decision. Every run also puts the agent's
 earlier approvals through the code checks again, for free.
 
@@ -175,6 +176,11 @@ def main() -> int:
     a = p.parse_args()
     code = run(a.data_dir, a.limit, a.dry_run, a.quarter, a.again)
     if not a.dry_run:
+        if code == 0:  # the insight agent starts only after a finished audit, with what is left of the limit
+            from . import insight
+            with duckdb.connect(str(a.data_dir / "audit.duckdb"), read_only=True) as con:
+                spent, = con.execute("select coalesce(cost_usd, 0) from ops.audits order by started_at desc limit 1").fetchone()
+            insight.run(a.data_dir, a.limit - spent)
         from report.build import refresh  # here, because the report reads results through this module
         refresh(a.data_dir)
     return code

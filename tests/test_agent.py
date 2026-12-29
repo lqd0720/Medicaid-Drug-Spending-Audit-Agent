@@ -109,7 +109,7 @@ def test_a_supported_finding_is_recorded(con):
     first, second = service.asked
     assert second["messages"][:1] == first["messages"]  # history is only ever added to
     assert second["messages"][1]["content"][0] == {"type": "thinking", "thinking": "", "signature": "s"}
-    assert (first["model"], first["output_config"], first["max_tokens"]) == (settings.FIRST.id, {"effort": "medium"}, settings.MAX_TOKENS)
+    assert (first["model"], first["output_config"], first["max_tokens"]) == (settings.FIRST.id, {"effort": "medium"}, settings.FIRST.max_tokens)
     assert first["system"][0]["cache_control"] and all(t["strict"] for t in first["tools"])
 
 

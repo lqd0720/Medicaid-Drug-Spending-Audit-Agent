@@ -9,15 +9,17 @@ class Model:
     max_calls: int     # replies per case
     case_limit: float  # dollars per case
     prices: tuple      # dollars per million tokens: new input, input written to the cache, input read from it, output
+    max_tokens: int = 8000  # per reply, thinking included
 
 
 # Prices checked 2026-12-28. Haiku costs five times more for prompts over 100,000 tokens; MAX_PROMPT avoids that.
 FIRST = Model("claude-haiku-5-5", "medium", 8, 0.05, (0.10, 0.125, 0.01, 0.50))    # reads every case
 SECOND = Model("claude-sonnet-5-6", "medium", 4, 0.25, (2.00, 2.50, 0.10, 10.00))  # a second look at a few
+# Writes the stories: one call and at most one correction. It weighs every table at once: a first reply is about 15,000 tokens
+WRITER = Model("claude-haiku-5-5", "medium", 3, 0.05, (0.10, 0.125, 0.01, 0.50), 32_000)
 
 MAX_SECOND = 5           # cases per run that get a second look. The other disputed ones go to a person
 RUN_LIMIT = 1.00         # dollars per run for both models, unless the command says otherwise
-MAX_TOKENS = 8000        # per reply, thinking included
 MAX_RESULT = 8000        # characters of one query result or notice
 MAX_PROMPT = 90_000      # tokens
 PARALLEL = 4             # cases at the same time
