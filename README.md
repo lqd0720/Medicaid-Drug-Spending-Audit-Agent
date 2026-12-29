@@ -4,7 +4,7 @@ Two agents that audit and explain Medicaid drug spending data. The first works o
 
 It covers every drug Illinois Medicaid pays for. No drug is singled out: each report leads with whatever moved most that quarter.
 
-> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The audit agent and its handoff to the insight agent are written. The audit agent, with its Sonnet step, has been run on the practice half of the test cases with the real models. The final half is still unused, so there is no final score yet. The insight agent and report page are not built; see [Phases](#phases).
+> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The audit agent and its handoff to the insight agent are written. The audit agent has its final score: on 14 cases it had never seen, it released no wrong numbers, against 2 for the simple SQL rules ([results](#final-score)). It has not reviewed the real held numbers yet. The insight agent and report page are not built; see [Phases](#phases).
 
 ## Why
 
@@ -172,7 +172,7 @@ flowchart LR
 - the number to approve is over $5 million, whatever the agent says
 
 **To Sonnet first**, only when all of these are true:
-- Haiku and the simple rules name different causes (a rule that says "unclear" doesn't count)
+- Haiku and the simple rules name different causes (a rule that says "unclear" doesn't count). Causes, not only verdicts, because finding the right cause is the point of the audit
 - Haiku's evidence passed the code checks, so the disagreement is about judgment, not missing facts
 - it is among the 5 largest such cases in the run, by dollars; the rest go to a person
 
@@ -374,25 +374,40 @@ The copies go to `data/evaluation/` and `data/demo/` and can take about 5 GB mor
 
 **Scores**
 
-| Score | What it measures | Goal | Simple SQL rules |
-|---|---|---|---|
-| Bad approvals | Numbers released that should have been held | 0 | **3 of 20** |
-| Missed by the SQL checks | Errors never flagged, so approved automatically | 0 | 1 of 15 |
-| Right verdict | Approve, data error or unclear | | 18 of 28 |
-| Right verdict and cause | Right for the right reason | 80% or more | **10 of 28** |
-| False alarms | Correct numbers it called errors | Under 10% | 0 of 9 |
-| Overconfident | Called an error when the evidence can't settle it | | 4 of 5 |
-| Sent to a person without need | An answer was possible | Lower, if the scores above hold | 2 of 28 |
-| Evidence holds up | Code reruns its queries and gets the same figures | 100% | none given |
-| Cost per case | Total cost ÷ cases, and the share that moved up | About 1 cent | $0 |
+| Score | What it measures | Goal |
+|---|---|---|
+| Bad approvals | Numbers released that should have been held | 0 |
+| Missed by the SQL checks | Errors never flagged, so approved automatically | 0 |
+| Right verdict | Approve, data error or unclear | |
+| Right verdict and cause | Right for the right reason | 80% or more |
+| False alarms | Correct numbers it called errors | Under 10% |
+| Overconfident | Called an error when the evidence can't settle it | |
+| Sent to a person without need | An answer was possible | Lower, if the scores above hold |
+| Evidence holds up | Code reruns its queries and gets the same figures | 100% |
+| Cost per case | Total cost ÷ cases, and the share that moved up | About 1 cent |
 
 The rules are the score to beat. They catch every easy error, but when a month of data is missing they read it as "patients stopped using the drug" and approve it. They also never say "unclear" when they should.
 
 Bad approvals matter most, because an approved error ends up in the insights. Sending an error to a person is safe, so it isn't a bad approval, but it is counted. Scores are reported separately, not blended into one.
 
-**Keeping it fair:** instructions are improved on 14 cases and scored on the other 14, a split fixed before anything was scored. Each case runs three times to check that the answer is stable. With so few cases, small differences between setups don't mean much.
+**Keeping it fair:** instructions are improved on 14 cases and scored on the other 14, a split fixed before anything was scored. The final half was run once, on 2026-12-28, and no answer was rerun. With so few cases, one case is worth 7 points, and an answer can change from run to run, so small differences don't mean much.
 
-**One final score:** the whole system (Haiku with documents, plus the thin Sonnet layer) is scored once it is complete, and compared with the simple SQL rules on the same cases. The score also shows how many cases moved up to Sonnet.
+### Final score
+
+The whole system (Haiku with documents, plus the thin Sonnet layer) against the simple SQL rules, on the 14 final cases:
+
+| Score | Goal | Simple SQL rules | Agent's own answers | Whole system |
+|---|---|---|---|---|
+| Bad approvals | 0 | 2 of 10 | **0 of 10** | **0 of 10** |
+| Right verdict and cause | 80% or more | 4 of 14 (29%) | **12 of 14 (86%)** | 10 of 14 (71%) |
+| False alarms | Under 10% | 0 of 5 | 0 of 5 | 0 of 5 |
+| Overconfident | | 3 of 3 | 1 of 3 | 1 of 3 |
+| Evidence holds up | 100% | none given | 83 of 83 | 83 of 83 |
+| Cost per case | About 1 cent | $0 | | 1.1 cents |
+
+- **The whole system is below the 80% goal by design.** The agent was right about Januvia and Humira, but both are over $5 million, so code sent them to a person.
+- **The two misses:** one missing month of Invega, which it called unclear, so a person gets it; and a jump in Remodulin's price, which it called an error although the evidence doesn't settle it. Both numbers stay held.
+- **Sonnet looked at 4 cases and changed none of them.** It was 80% of the cost.
 
 **Insight checks:** every figure is correct, the cited source supports the claim, the story adds something the charts don't show, and the recommendation follows from the evidence.
 
@@ -411,7 +426,7 @@ Bad approvals matter most, because an approved error ends up in the insights. Se
   - [x] Save its decisions, release approved numbers, and pass causes and evidence to the insight agent
   - [x] The thin Sonnet layer
   - [x] Improve the instructions on the practice half of the cases
-  - [ ] Score the whole system on the final half
+  - [x] Score the whole system on the final half
   - [ ] The human review command
   - [ ] Limited online search
 - [ ] **5. Insight agent and HTML page:** error report, dashboard, story and recommendations
