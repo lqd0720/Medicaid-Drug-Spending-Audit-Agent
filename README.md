@@ -4,7 +4,7 @@ Two agents that audit and explain Medicaid drug spending data. The first works o
 
 It covers every drug Illinois Medicaid pays for. No drug is singled out: each report leads with whatever moved most that quarter.
 
-> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The audit agent and its handoff to the insight agent are written and tested offline, but have not yet been run on a real model. The insight agent and report page are not built; see [Phases](#phases).
+> **Status:** the pipeline, metrics, SQL checks, document library and test cases are built. The audit agent and its handoff to the insight agent are written. The audit agent has been tried on 4 practice cases with the real model; the Sonnet step is next, and the full test comes after it. The insight agent and report page are not built; see [Phases](#phases).
 
 ## Why
 
@@ -389,14 +389,7 @@ Bad approvals matter most, because an approved error ends up in the insights. Se
 
 **Keeping it fair:** instructions are improved on 14 cases and scored on the other 14, a split fixed before anything was scored. Each case runs three times to check that the answer is stable. With so few cases, small differences between setups don't mean much.
 
-**Comparison:** each setup runs on the same cases, to show what each part adds.
-
-1. Simple SQL rules that name a cause
-2. Haiku without documents
-3. Haiku with official documents
-4. The cascade: Haiku with documents, plus the thin Sonnet layer
-
-The last comparison shows what the cascade adds over Haiku alone: fewer bad approvals, more correct causes, and the extra cost.
+**One final score:** the whole system (Haiku with documents, plus the thin Sonnet layer) is scored once it is complete, and compared with the simple SQL rules on the same cases. The score also shows how many cases moved up to Sonnet.
 
 **Insight checks:** every figure is correct, the cited source supports the claim, the story adds something the charts don't show, and the recommendation follows from the evidence.
 
@@ -409,10 +402,11 @@ The last comparison shows what the cascade adds over Haiku alone: fewer bad appr
 - [x] **3. Test cases and scoring:** the 28 cases, the demo copy with planted errors, the answer key and the scoring script. The simple rules are scored
 - [ ] **4. Audit agent**
   - [x] The Haiku agent, its code checks and spending limits, tested offline
-  - [ ] Improve the instructions on half of the cases, then score it on the other half, with and without documents
+  - [x] First try with the real model: 4 practice cases, about a quarter of a cent each
   - [x] Save its decisions, release approved numbers, and pass causes and evidence to the insight agent
+  - [ ] The thin Sonnet layer
+  - [ ] Improve the instructions on half of the cases, then score the whole system on the other half
   - [ ] The human review command
   - [ ] Limited online search
-  - [ ] The thin Sonnet layer, scored against Haiku alone
 - [ ] **5. Insight agent and HTML page:** error report, dashboard, story and recommendations
 - [ ] **6. Demo:** plant errors, run everything on the latest quarter and reveal the answer key
